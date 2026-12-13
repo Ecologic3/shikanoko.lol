@@ -147,17 +147,99 @@ export async function encodeGif(frames, holeImage, settings, onProgress = () => 
   return new Blob([gif.bytesView()], { type: 'image/gif' });
 }
 
-// H.264 baseline, 498 x 282 (both even, as the format needs).
-const MP4_CONFIG = { codec: 'avc1.42001f', width: W, height: H, bitrate: 2_500_000, framerate: 25 };
+// H.264 baseline, 498 x 282 (both even, as the format needs), plays everywhere. Firefox has no
+// H.264 encoder of its own: without Cisco's OpenH264 plugin it claims support and then fails.
+// VP9 is royalty-free, so Firefox always has it; it is used only where H.264 really fails.
+const MP4_CODECS = [
+  { mux: 'avc', config: { codec: 'avc1.42001f', width: W, height: H, bitrate: 2_500_000, framerate: 25 } },
+  { mux: 'vp9', config: { codec: 'vp09.00.31.08', width: W, height: H, bitrate: 2_500_000, framerate: 25 } },
+];
 
-// True when this browser can encode MP4 (WebCodecs with H.264).
-export async function mp4Supported() {
-  if (!('VideoEncoder' in window)) return false;
+// A strong colour to test with: a wrong colour matrix shifts it visibly.
+const TEST_RGB = [230, 60, 40];
+// BT.601, for encoders that convert with it while saying BT.709 (Firefox's VP9 does: its frames
+// play back with red 15 levels too bright, and its own decoder ignores the label, so trying the
+// two labels there gives the same colour).
+// Off by more than this from TEST_RGB means the reported label is wrong.
+const LABEL_WRONG = 12;
+const BT601 = { primaries: 'bt709', transfer: 'bt709', matrix: 'smpte170m', fullRange: false };
+
+// Draws a decoded frame and returns the distance of its colour from TEST_RGB.
+async function colourError(chunk, decoderConfig, colorSpace) {
+  let frame = null;
+  const decoder = new VideoDecoder({ output: (f) => { frame = f; }, error: () => {} });
+  decoder.configure({ ...decoderConfig, colorSpace });
+  decoder.decode(chunk);
+  await decoder.flush();
+  decoder.close();
+  if (!frame) return Infinity;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(frame, 0, 0, W, H);
+  frame.close();
+  const px = g.getImageData(W / 2, H / 2, 1, 1).data;
+  return TEST_RGB.reduce((sum, v, i) => sum + Math.abs(v - px[i]), 0);
+}
+
+// Encodes one frame with config, to see that the browser can really do it, not just says so.
+// Returns the colour space to write into the file (some encoders report the wrong one), or null.
+async function tryEncode(config) {
+  if (!(await VideoEncoder.isConfigSupported(config)).supported) return null;
+  let chunk = null;
+  let meta = null;
+  let failed = false;
+  const encoder = new VideoEncoder({ output: (ch, m) => { chunk = ch; meta = m; }, error: () => { failed = true; } });
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const g = c.getContext('2d');
+  g.fillStyle = `rgb(${TEST_RGB.join(',')})`;
+  g.fillRect(0, 0, W, H);
+  const frame = new VideoFrame(c, { timestamp: 0 });
   try {
-    return (await VideoEncoder.isConfigSupported(MP4_CONFIG)).supported === true;
+    encoder.configure(config);
+    encoder.encode(frame, { keyFrame: true });
+    await encoder.flush();
   } catch {
-    return false;
+    failed = true;
   }
+  frame.close();
+  if (encoder.state !== 'closed') encoder.close();
+  if (failed || !chunk) return null;
+  const reported = meta?.decoderConfig?.colorSpace || BT601;
+  // play the frame back with what the encoder said; if that looks wrong, label it BT.601
+  try {
+    const decoderConfig = meta.decoderConfig;
+    const asReported = await colourError(chunk, decoderConfig, reported);
+    const as601 = await colourError(chunk, decoderConfig, BT601);
+    return asReported > LABEL_WRONG && as601 <= asReported ? BT601 : reported;
+  } catch {
+    return reported;
+  }
+}
+
+let mp4Codec = null;
+
+// The first codec this browser can really make an MP4 with, or null.
+function pickMp4Codec() {
+  if (!mp4Codec) {
+    mp4Codec = (async () => {
+      if (!('VideoEncoder' in window)) return null;
+      for (const codec of MP4_CODECS) {
+        const colorSpace = await tryEncode(codec.config).catch(() => null);
+        if (colorSpace) return { ...codec, colorSpace };
+      }
+      return null;
+    })();
+  }
+  return mp4Codec;
+}
+
+// True when this browser can encode an MP4.
+export async function mp4Supported() {
+  return (await pickMp4Codec()) !== null;
 }
 
 // Encodes the whole loop to an MP4 Blob, with the same frames and timing as the GIF.
@@ -167,17 +249,22 @@ export async function encodeMp4(frames, holeImage, settings, onProgress = () => 
   c.width = W;
   c.height = H;
   const g = c.getContext('2d');
+  const codec = await pickMp4Codec();
+  if (!codec) throw new Error('this browser cannot make MP4 files');
   const muxer = new Muxer({
     target: new ArrayBufferTarget(),
-    video: { codec: 'avc', width: W, height: H },
+    video: { codec: codec.mux, width: W, height: H },
     fastStart: 'in-memory',
   });
   let failure = null;
   const encoder = new VideoEncoder({
-    output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+    output: (chunk, meta) => {
+      if (meta?.decoderConfig) meta.decoderConfig = { ...meta.decoderConfig, colorSpace: codec.colorSpace };
+      muxer.addVideoChunk(chunk, meta);
+    },
     error: (e) => { failure = e; },
   });
-  encoder.configure(MP4_CONFIG);
+  encoder.configure(codec.config);
   let t = 0; // microseconds
   for (let i = 0; i < list.length; i++) {
     drawFrame(g, list[i], holeImage);
