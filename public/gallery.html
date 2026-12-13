@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Gallery · Shikanoko GIF maker</title>
+  <meta name="description" content="Shikanoko deer GIFs made by everyone.">
+  <meta name="theme-color" content="#e6eed3">
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/gallery.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <a href="/"><img src="/logo.webp" alt="Back to the GIF maker" width="56" height="56"></a>
+    <div>
+      <h1>Gallery</h1>
+      <p>Deer made by everyone. Open one to play it.</p>
+    </div>
+    <nav class="nav"><a class="button solid" href="/">Make your own</a></nav>
+  </header>
+
+  <main class="gallery-page">
+    <div class="sort" role="group" aria-label="Order">
+      <button type="button" data-sort="new" aria-pressed="true">Newest</button>
+      <button type="button" data-sort="top" aria-pressed="false">Most liked</button>
+    </div>
+    <div class="gallery" id="gallery"></div>
+    <p class="empty-state" id="empty" hidden>Nothing here yet. <a href="/">Make the first one</a>.</p>
+    <button type="button" class="more" id="more" hidden>Show more</button>
+  </main>
+
+  <dialog id="viewer" class="viewer" aria-label="Creation">
+    <canvas id="viewerCanvas" width="498" height="282"></canvas>
+    <div class="viewer-meta">
+      <p class="small" id="viewerMeta"></p>
+      <span id="viewerLike"></span>
+    </div>
+    <div class="pair">
+      <button type="button" class="solid" id="viewerDownload">Download GIF</button>
+      <button type="button" id="viewerMp4" hidden>Download MP4</button>
+    </div>
+    <div class="pair">
+      <button type="button" id="viewerCopy">Copy link</button>
+      <a class="button" id="viewerPage" href="/gallery">Open its page</a>
+      <button type="button" id="viewerClose">Close</button>
+    </div>
+  </dialog>
+
+  <footer class="foot">
+    <p>Something here that shouldn't be? Email the address in the <a href="/terms">terms</a> with its number.</p>
+    <p><a href="/">GIF maker</a> <a href="/privacy">Privacy policy</a> <a href="/terms">Terms of use</a></p>
+  </footer>
+</body>
+</html>

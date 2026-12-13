@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; media-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Shikanoko GIF maker</title>
+  <meta name="description" content="Put any picture inside the shikanoko deer's head and save it as a GIF. Free, made right in your browser.">
+  <meta name="theme-color" content="#e6eed3">
+  <meta property="og:title" content="Shikanoko GIF maker">
+  <meta property="og:description" content="Put any picture inside the shikanoko deer's head and save it as a GIF.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="logo.webp">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="preload" href="fonts/dela-gothic-one.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <img src="logo.webp" alt="" width="56" height="56">
+    <div>
+      <h1>Shikanoko GIF maker</h1>
+      <p>Put any picture inside the deer's head and save it as a GIF.</p>
+    </div>
+    <nav class="nav"><a class="button" href="/gallery">See the gallery</a></nav>
+  </header>
+
+  <main class="maker">
+    <section class="stage" aria-label="Preview">
+      <p class="chant" lang="ja" aria-hidden="true">しかのこのこのこ<br>こしたんたん</p>
+      <div class="screen" id="dropzone">
+        <canvas id="preview" width="498" height="282" aria-label="Animated preview of your GIF"></canvas>
+        <video class="example" src="example.mp4" poster="example-poster.jpg" width="1280" height="720"
+          autoplay muted loop playsinline aria-label="Example: Nokotan appears inside the opened deer head"></video>
+        <span class="example-tag">Example</span>
+        <div class="drop-hint" id="dropHint">Drop it here</div>
+      </div>
+      <p class="hint" id="stageHint" hidden></p>
+    </section>
+
+    <ol class="steps">
+      <li class="step">
+        <h2><span class="num">1</span> Pick a picture</h2>
+        <label class="upload" for="file">
+          <input type="file" id="file" accept="image/*">
+          <span class="button upload-button">Choose a picture</span>
+          <span class="upload-sub" id="fileName">or drop or paste it anywhere</span>
+        </label>
+      </li>
+
+      <li class="step">
+        <h2><span class="num">2</span> Frame it</h2>
+        <fieldset id="framing" disabled>
+          <legend class="visually-hidden">Framing</legend>
+          <label class="row" for="zoom">
+            <span>Zoom</span>
+            <input type="range" id="zoom" min="-1.2" max="1.6" step="0.01" value="0">
+          </label>
+          <div class="pair">
+            <button type="button" id="fitCover">Fill opening</button>
+            <button type="button" id="fitContain">Show all</button>
+          </div>
+          <label class="row" for="bg">
+            <span>Background</span>
+            <input type="color" id="bg" value="#000000">
+          </label>
+        </fieldset>
+      </li>
+
+      <li class="step">
+        <h2><span class="num">3</span> Make the GIF</h2>
+        <label class="check" for="intro">
+          <input type="checkbox" id="intro" checked>
+          <span>Start with the fade-in</span>
+        </label>
+        <label class="row" for="hold">
+          <span>Pause at the end</span>
+          <input type="range" id="hold" min="0" max="3000" step="100" value="0">
+          <output id="holdOut" for="hold">0.0 s</output>
+        </label>
+        <label class="check" for="public">
+          <input type="checkbox" id="public" checked>
+          <span>Show it in the public gallery</span>
+        </label>
+        <button type="button" class="make" id="make" disabled>Make GIF</button>
+        <progress id="progress" max="1" value="0" hidden></progress>
+        <p class="notice">By making a GIF you accept the <a href="/terms">terms</a> and <a href="/privacy">privacy policy</a>.</p>
+
+        <div class="result" id="result" hidden>
+          <img id="resultImg" alt="Your finished GIF">
+          <p class="small" id="resultSize"></p>
+          <div class="pair">
+            <a class="button solid" id="download" download="shikanoko.gif">Download GIF</a>
+            <button type="button" id="downloadMp4" hidden>Download MP4</button>
+          </div>
+          <button type="button" class="wide" id="share" hidden>Share</button>
+          <div class="saved" id="saved" hidden>
+            <p class="small" id="savedText"></p>
+            <div class="pair" id="savedActions" hidden>
+              <button type="button" id="copyLink">Copy link</button>
+              <button type="button" id="unpublish">Remove from gallery</button>
+            </div>
+          </div>
+        </div>
+      </li>
+    </ol>
+  </main>
+
+  <footer class="foot">
+    <p>A fan project by <a href="https://github.com/Ecologic3" rel="noopener">Ecologic</a>, based on the anime
+      <i>My Deer Friend Nokotan</i>.</p>
+    <p><a href="/gallery">Gallery</a> <a href="/privacy">Privacy policy</a> <a href="/terms">Terms of use</a>
+      <a href="https://github.com/Ecologic3/shikanoko-gif-creator" rel="noopener">Source code</a></p>
+  </footer>
+</body>
+</html>

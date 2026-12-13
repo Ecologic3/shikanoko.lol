@@ -1,0 +1,8 @@
+# Runtime data (database, creations, GeoIP file) and secrets
+data/
+.env
+tunnel.env
+
+# Python
+.venv/
+__pycache__/

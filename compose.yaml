@@ -1,0 +1,76 @@
+# Three containers:
+#   shikanoko  the site. On an internal network only: it can't reach the internet, the home
+#              network or anything else, and nothing can reach it except the two below.
+#   tunnel     cloudflared. The only way in from the internet. It connects out to Cloudflare,
+#              so no port is opened on the router and the home IP stays hidden.
+#   admin      a plain TCP relay to the site on 127.0.0.1:8090 of this machine, so the
+#              dashboard can be opened from the tailnet. The site refuses /admin for anything
+#              that came through Cloudflare.
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options:
+      max-size: "5m"
+      max-file: "2"
+
+services:
+  shikanoko:
+    <<: *hardening
+    build: .
+    image: shikanoko:local
+    env_file: .env
+    environment:
+      TZ: Europe/Bratislava
+      CLOUDFLARE: "1"
+    volumes:
+      - ./data:/data
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    networks: [internal]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+
+  tunnel:
+    <<: *hardening
+    image: cloudflare/cloudflared:2026.12.0
+    command: tunnel --no-autoupdate run
+    # its own file, so the site never sees the tunnel token
+    env_file: tunnel.env
+    user: "65532:65532"
+    networks: [internal, egress]
+    depends_on: [shikanoko]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+
+  admin:
+    <<: *hardening
+    image: alpine/socat:1.8.1.3
+    command: tcp-listen:8090,fork,reuseaddr tcp-connect:shikanoko:8000
+    user: "65534:65534"
+    ports:
+      - "127.0.0.1:8090:8090"
+    networks: [internal, adminnet]
+    depends_on: [shikanoko]
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 32
+
+networks:
+  internal:
+    internal: true
+    # No host address on this network either: without this the site could still reach
+    # every host service listening on all interfaces through the network's gateway IP.
+    # Tested on mnemosyne (Docker 29.10): internet, home network, host and other Docker
+    # networks all unreachable, containers on this network still reach each other.
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  egress: {}
+  adminnet: {}
