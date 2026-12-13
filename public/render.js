@@ -66,6 +66,21 @@ export function drawFrame(g, item, holeImage) {
 
 const nextPaint = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 
+// GIF pixels are either fully see-through or not at all: below this alpha they become see-through.
+const CLEAR_BELOW = 128;
+
+// True when some of the hole image is see-through (a transparent background or picture).
+function hasClearPixels(holeImage) {
+  const c = document.createElement('canvas');
+  c.width = HOLE.w;
+  c.height = HOLE.h;
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(holeImage, 0, 0, HOLE.w, HOLE.h);
+  const { data } = g.getImageData(0, 0, HOLE.w, HOLE.h);
+  for (let p = 3; p < data.length; p += 4) if (data[p] < CLEAR_BELOW) return true;
+  return false;
+}
+
 // Encodes the whole loop to a GIF Blob. onProgress gets 0..1.
 export async function encodeGif(frames, holeImage, settings, onProgress = () => {}) {
   const list = timeline(frames, settings);
@@ -74,11 +89,26 @@ export async function encodeGif(frames, holeImage, settings, onProgress = () => 
   c.height = H;
   const g = c.getContext('2d', { willReadFrequently: true });
   const gif = GIFEncoder();
+  // With see-through pixels every frame is cleared before the next one is drawn,
+  // otherwise the previous frame would show through the hole.
+  const clear = hasClearPixels(holeImage);
   for (let i = 0; i < list.length; i++) {
     drawFrame(g, list[i], holeImage);
     const { data } = g.getImageData(0, 0, W, H);
-    const palette = quantize(data, 256);
-    gif.writeFrame(applyPalette(data, palette), W, H, { palette, delay: list[i].delay });
+    if (!clear) {
+      const palette = quantize(data, 256);
+      gif.writeFrame(applyPalette(data, palette), W, H, { palette, delay: list[i].delay });
+    } else {
+      // 255 colours for the picture, the last palette slot for "see-through"
+      const palette = quantize(data, 255);
+      const index = applyPalette(data, palette);
+      const transparentIndex = palette.length;
+      palette.push([0, 0, 0]);
+      for (let px = 0; px < index.length; px++) {
+        if (data[px * 4 + 3] < CLEAR_BELOW) index[px] = transparentIndex;
+      }
+      gif.writeFrame(index, W, H, { palette, delay: list[i].delay, transparent: true, transparentIndex, dispose: 2 });
+    }
     onProgress((i + 1) / list.length);
     if (i % 4 === 3) await nextPaint();
   }
@@ -120,6 +150,11 @@ export async function encodeMp4(frames, holeImage, settings, onProgress = () => 
   let t = 0; // microseconds
   for (let i = 0; i < list.length; i++) {
     drawFrame(g, list[i], holeImage);
+    // MP4 has no see-through pixels: put black behind a transparent background
+    g.globalCompositeOperation = 'destination-over';
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, W, H);
+    g.globalCompositeOperation = 'source-over';
     const duration = list[i].delay * 1000;
     const vf = new VideoFrame(c, { timestamp: t, duration });
     encoder.encode(vf, { keyFrame: i === 0 });
@@ -148,13 +183,14 @@ export function player(canvas, frames, getHole, getSettings) {
   let index = 0;
   let shownAt = 0;
   let pinned = false;
+  let paused = false;
   let raf = 0;
 
   const render = () => {
     drawFrame(g, pinned ? list[list.length - 1] : list[index], getHole());
   };
   const tick = (now) => {
-    if (!pinned) {
+    if (!pinned && !paused) {
       if (!shownAt) shownAt = now;
       if (now - shownAt >= list[index].delay) {
         shownAt = now;
@@ -179,6 +215,11 @@ export function player(canvas, frames, getHole, getSettings) {
     pin(on) {
       pinned = on;
       render();
+    },
+    // stop on the current frame, or play on from it
+    pause(on) {
+      paused = on;
+      shownAt = 0;
     },
     stop() {
       cancelAnimationFrame(raf);

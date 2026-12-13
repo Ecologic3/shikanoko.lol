@@ -194,13 +194,6 @@ async function loadStats(days) {
     topList('Systems', s.systems),
     topList('Devices', s.devices),
   );
-  $('geoNote').innerHTML = '';
-  if (s.geoip) {
-    const a = el('a', { href: 'https://db-ip.com', rel: 'noopener' }, 'IP Geolocation by DB-IP');
-    $('geoNote').append(a);
-  } else {
-    $('geoNote').textContent = 'Countries show as Unknown until a GeoIP database is installed (see README).';
-  }
 }
 
 // ---------- gallery ----------

@@ -16,6 +16,8 @@ const els = {
   fitCover: $('fitCover'),
   fitContain: $('fitContain'),
   bg: $('bg'),
+  clear: $('clear'),
+  pause: $('pause'),
   intro: $('intro'),
   public: $('public'),
   hold: $('hold'),
@@ -84,8 +86,12 @@ function drawHole() {
     drawPlaceholder();
     return;
   }
-  holeCtx.fillStyle = els.bg.value;
-  holeCtx.fillRect(0, 0, HOLE.w, HOLE.h);
+  if (els.clear.checked) {
+    holeCtx.clearRect(0, 0, HOLE.w, HOLE.h);
+  } else {
+    holeCtx.fillStyle = els.bg.value;
+    holeCtx.fillRect(0, 0, HOLE.w, HOLE.h);
+  }
   const s = coverScale(img) * 2 ** state.zoom;
   const w = img.width * s;
   const h = img.height * s;
@@ -233,6 +239,15 @@ els.zoom.addEventListener('input', () => setZoom(Number(els.zoom.value)));
 els.fitCover.addEventListener('click', () => fit('cover'));
 els.fitContain.addEventListener('click', () => fit('contain'));
 els.bg.addEventListener('input', changed);
+els.clear.addEventListener('change', () => {
+  els.bg.disabled = els.clear.checked;
+  changed();
+});
+els.pause.addEventListener('click', () => {
+  const pausing = els.pause.textContent === 'Pause';
+  state.player?.pause(pausing);
+  els.pause.textContent = pausing ? 'Play' : 'Pause';
+});
 els.intro.addEventListener('change', changed);
 els.hold.addEventListener('input', () => {
   els.holdOut.value = `${(Number(els.hold.value) / 1000).toFixed(1)} s`;
@@ -352,6 +367,7 @@ loadFrames()
   .then((frames) => {
     state.frames = frames;
     state.player = player(els.canvas, frames, () => hole, settings);
+    if (els.pause.textContent === 'Play') state.player.pause(true); // paused before the deer had loaded
   })
   .catch((err) => {
     els.stageHint.textContent = `The deer didn't load (${err.message}). Reload the page to try again.`;

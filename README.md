@@ -111,7 +111,7 @@ and `compose.yaml` current (`pip-audit -r server/requirements.txt` lists known h
 **Other setups:** without Cloudflare, drop `CLOUDFLARE` from `compose.yaml`, set
 `TRUSTED_PROXIES` to the number of proxies that append `X-Forwarded-For`, and get countries
 from a GeoIP file: `scripts/update-geoip.sh data` once and then monthly (DB-IP's free country
-database, CC BY 4.0; the dashboard shows the required credit).
+database, CC BY 4.0: credit DB-IP with a link wherever its data is shown publicly).
 
 Back up the `data/` folder, including `secret.key`. `stats.db` uses WAL mode, so copy it with
 `sqlite3 data/stats.db ".backup backup.db"` rather than a plain file copy.

@@ -29,6 +29,8 @@
   --fawn-dark: #8a5323;
   --vermilion: #c63a22;
   --vermilion-hi: #b0311b;
+  /* what shows where a GIF is see-through */
+  --checker: repeating-conic-gradient(var(--paper) 0 25%, var(--grass-deep) 0 50%) 0 0 / 16px 16px;
   --display: "Dela Gothic One", "M PLUS Rounded 1c", system-ui, sans-serif;
   --text: "M PLUS Rounded 1c", system-ui, sans-serif;
   color-scheme: light;
@@ -127,6 +129,7 @@ a:hover { color: var(--vermilion); }
   width: 100%;
   height: auto;
   touch-action: none;
+  background: var(--checker);
 }
 .screen.has-image #preview { cursor: grab; }
 
@@ -145,6 +148,8 @@ a:hover { color: var(--vermilion); }
   pointer-events: none;
 }
 .screen.has-image .example, .screen.has-image .example-tag { display: none; }
+.pause { position: absolute; left: 12px; bottom: 12px; min-height: 34px; padding: 4px 14px; }
+.screen:not(.has-image) .pause { display: none; }
 .screen.dragging #preview { cursor: grabbing; }
 
 .drop-hint {
@@ -223,6 +228,7 @@ fieldset:disabled { opacity: 0.45; }
   background: var(--paper);
   cursor: pointer;
 }
+.row input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 
 .check { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; font-size: 0.95rem; cursor: pointer; }
 .check input { width: 20px; height: 20px; accent-color: var(--moss); }
@@ -269,7 +275,7 @@ progress { width: 100%; height: 8px; margin-top: 10px; accent-color: var(--vermi
 .notice { margin: 12px 0 0; color: var(--muted); font-size: 0.8rem; line-height: 1.5; }
 
 .result { margin-top: 18px; }
-.result img { display: block; width: 100%; border: 3px solid var(--moss); border-radius: 12px; }
+.result img { display: block; width: 100%; border: 3px solid var(--moss); border-radius: 12px; background: var(--checker); }
 .small { margin: 8px 0 0; color: var(--muted); font-size: 0.85rem; }
 .wide { width: 100%; }
 .saved { margin-top: 14px; padding-top: 12px; border-top: 2px dashed var(--grass-deep); }
@@ -289,7 +295,7 @@ progress { width: 100%; height: 8px; margin-top: 10px; accent-color: var(--vermi
   background: #000;
 }
 .shot:hover:not(:disabled) { background: #000; box-shadow: 6px 6px 0 var(--fawn); }
-.shot canvas { display: block; width: 100%; height: auto; }
+.shot canvas { display: block; width: 100%; height: auto; background: var(--checker); }
 .card { position: relative; }
 .card .like { position: absolute; right: 10px; bottom: 10px; }
 .like {
@@ -317,13 +323,13 @@ progress { width: 100%; height: 8px; margin-top: 10px; accent-color: var(--vermi
   color: var(--moss);
 }
 .viewer::backdrop { background: rgb(36 55 31 / 0.6); }
-.viewer canvas { display: block; width: 100%; height: auto; border-radius: 10px; }
+.viewer canvas { display: block; width: 100%; height: auto; border-radius: 10px; background: var(--checker); }
 .viewer .pair { margin-bottom: 0; }
 
 /* ---------- one creation ---------- */
 
 .creation-page { flex: 1; width: 100%; max-width: 760px; margin: 0 auto; padding: 20px 24px 56px; }
-.creation-page canvas { display: block; width: 100%; height: auto; }
+.creation-page canvas { display: block; width: 100%; height: auto; background: var(--checker); }
 .creation-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 26px; }
 
 /* ---------- footer ---------- */

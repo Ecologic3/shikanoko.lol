@@ -90,7 +90,7 @@
   background: var(--paper);
 }
 .shot:hover:not(:disabled) { background: var(--paper); box-shadow: 5px 5px 0 var(--fawn); }
-.shot canvas { display: block; width: 100%; height: auto; border-bottom: 2px solid var(--moss); }
+.shot canvas { display: block; width: 100%; height: auto; border-bottom: 2px solid var(--moss); background: var(--checker); }
 .shot span { padding: 8px 12px; color: var(--text-secondary); font-size: 0.82rem; font-weight: 500; }
 #more { margin: 18px auto 0; display: flex; }
 
@@ -104,7 +104,7 @@
   color: var(--moss);
 }
 .viewer::backdrop { background: rgb(36 55 31 / 0.6); }
-.viewer canvas { display: block; width: 100%; height: auto; border-radius: 10px; }
+.viewer canvas { display: block; width: 100%; height: auto; border-radius: 10px; background: var(--checker); }
 .viewer .meta { color: var(--muted); font-size: 0.9rem; }
 .viewer .buttons { display: flex; gap: 8px; }
 .viewer .buttons > * { flex: 1; }

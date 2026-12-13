@@ -419,7 +419,10 @@ def save_creation():
         img = Image.open(upload.stream, formats=("PNG", "WEBP"))
         if img.size != HOLE_SIZE or getattr(img, "n_frames", 1) != 1:
             return jsonify(error="bad image"), 400
-        img = img.convert("RGB")
+        img = img.convert("RGBA")
+        # keep the alpha only when something is see-through (a transparent background)
+        if img.getextrema()[3][0] == 255:
+            img = img.convert("RGB")
     except Exception:
         return jsonify(error="bad image"), 400
 
@@ -548,8 +551,9 @@ def share_preview(cid):
     path = PREVIEWS / f"{cid}.jpg"
     if not path.exists():
         frame = Image.open(PUBLIC / "frames" / "open-15.webp").convert("RGBA")
-        out = Image.new("RGBA", frame.size)
-        out.paste(Image.open(CREATIONS / f"{cid}.webp").convert("RGBA"), (163, 8))
+        # JPEG can't be see-through: a transparent background shows as black
+        out = Image.new("RGBA", frame.size, (0, 0, 0, 255))
+        out.alpha_composite(Image.open(CREATIONS / f"{cid}.webp").convert("RGBA"), (163, 8))
         out.alpha_composite(frame)
         tmp = path.with_suffix(f".{secrets.token_hex(4)}.tmp")
         out.convert("RGB").save(tmp, "JPEG", quality=90)
@@ -719,7 +723,6 @@ def admin_stats():
         browsers=top(conn, "browser", start),
         systems=top(conn, "os", start),
         devices=top(conn, "device", start),
-        geoip=bool(geo) or CLOUDFLARE,
     )
 
 
