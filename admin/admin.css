@@ -92,6 +92,10 @@
 .shot:hover:not(:disabled) { background: var(--paper); box-shadow: 5px 5px 0 var(--fawn); }
 .shot canvas { display: block; width: 100%; height: auto; border-bottom: 2px solid var(--moss); background: var(--checker); }
 .shot span { padding: 8px 12px; color: var(--text-secondary); font-size: 0.82rem; font-weight: 500; }
+.shot .flagged { margin-top: -8px; color: var(--vermilion); font-weight: 700; }
+.shot .flagged[hidden] { display: none; }
+.reported-wrap .shot { border-color: var(--vermilion); }
+.reported-wrap .hint { margin: -6px 0 14px; }
 #more { margin: 18px auto 0; display: flex; }
 
 

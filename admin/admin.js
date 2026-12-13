@@ -215,18 +215,60 @@ function loadHole(id) {
 }
 
 const when = (ts) => new Date(ts * 1000).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' });
+const REASONS = { sexual: 'sexual or violent', hateful: 'hateful', private: 'private photo', other: 'other' };
 
-async function addShot(c) {
+// "2 reports: sexual or violent, private photo"
+function reportText(c) {
+  if (!c.reports) return '';
+  const reasons = [...new Set((c.reasons || '').split(','))].map((r) => REASONS[r] || r);
+  return `${c.reports} ${c.reports === 1 ? 'report' : 'reports'}: ${reasons.join(', ')}`;
+}
+
+function captionText(c) {
+  const likes = c.likes ? `, ${c.likes} ${c.likes === 1 ? 'like' : 'likes'}` : '';
+  return `${when(c.ts)}, ${countryName(c.country)}${c.public ? ', in gallery' : ', private'}${likes}`;
+}
+
+// The same creation can show twice, under Reported and under Creations: id -> its cards
+const shown = new Map();
+
+function refreshCards(id) {
+  for (const { c, card, caption, flagged } of shown.get(id) || []) {
+    if (!card.isConnected) continue;
+    caption.textContent = captionText(c);
+    flagged.textContent = reportText(c);
+    flagged.hidden = !c.reports;
+  }
+}
+
+async function addShot(c, into = $('gallery')) {
   const btn = el('button', { type: 'button', class: 'card shot', 'aria-label': `Creation from ${when(c.ts)}` });
   const canvas = el('canvas', { width: W, height: H });
-  const caption = el('span', {}, `${when(c.ts)}, ${countryName(c.country)}${c.public ? ', in gallery' : ', private'}${c.likes ? `, ${c.likes} ${c.likes === 1 ? 'like' : 'likes'}` : ''}`);
-  btn.append(canvas, caption);
-  c.caption = caption;
+  const caption = el('span', {}, captionText(c));
+  const flagged = el('span', { class: 'flagged' }, reportText(c));
+  flagged.hidden = !c.reports;
+  btn.append(canvas, caption, flagged);
+  if (!shown.has(c.id)) shown.set(c.id, []);
+  shown.get(c.id).push({ c, card: btn, caption, flagged });
   btn.addEventListener('click', () => openViewer(c, btn));
-  $('gallery').append(btn);
+  into.append(btn);
   const hole = await loadHole(c.id);
   const list = timeline(frames, { intro: false, hold: 0 });
   drawFrame(canvas.getContext('2d'), list[list.length - 1], hole);
+}
+
+async function loadReported() {
+  const { creations } = await api('api/reported');
+  $('reported').replaceChildren();
+  for (const c of creations) addShot(c, $('reported'));
+  $('reportedWrap').hidden = !creations.length;
+}
+
+// After a change to creation id: every card of it shows the new state, the Reported list is redone
+function changedCreation(id, update) {
+  for (const it of shown.get(id) || []) update(it.c);
+  refreshCards(id);
+  loadReported();
 }
 
 async function loadMore() {
@@ -240,13 +282,16 @@ async function loadMore() {
 
 let current = null;
 
+const viewerText = (c) => `Creation ${c.id}, made ${when(c.ts)} from ${countryName(c.country)}. ${c.intro ? 'With' : 'Without'} the fade-in, ${(c.hold / 1000).toFixed(1)} s pause at the end, ${c.speed}× speed${c.boomerang ? ', closes again' : ''}.${c.reports ? ` ${reportText(c)}.` : ''}`;
+
 async function openViewer(c, card) {
   const hole = await loadHole(c.id);
   current?.player.stop();
-  const settings = { intro: !!c.intro, hold: c.hold };
+  const settings = { intro: !!c.intro, hold: c.hold, speed: c.speed, boomerang: !!c.boomerang };
   current = { c, card, hole, settings, player: player($('viewerCanvas'), frames, () => hole, () => settings) };
-  $('viewerMeta').textContent = `Creation ${c.id}, made ${when(c.ts)} from ${countryName(c.country)}. ${c.intro ? 'With' : 'Without'} the fade-in, ${(c.hold / 1000).toFixed(1)} s pause at the end.`;
+  $('viewerMeta').textContent = viewerText(c);
   $('viewerPublic').textContent = c.public ? 'Hide from gallery' : 'Show in gallery';
+  $('viewerDismiss').hidden = !c.reports;
   $('viewer').showModal();
 }
 
@@ -267,9 +312,12 @@ $('viewerDownload').addEventListener('click', async () => {
 });
 $('viewerDelete').addEventListener('click', async () => {
   if (!current || !confirm('Delete this creation for good?')) return;
-  await api(`api/creations/${current.c.id}`, { method: 'DELETE' });
-  current.card.remove();
+  const { id } = current.c;
+  await api(`api/creations/${id}`, { method: 'DELETE' });
+  for (const { card } of shown.get(id) || []) card.remove();
+  shown.delete(id);
   $('viewer').close();
+  loadReported();
   $('galleryEmpty').hidden = !!$('gallery').children.length;
 });
 $('viewerPublic').addEventListener('click', async () => {
@@ -280,9 +328,19 @@ $('viewerPublic').addEventListener('click', async () => {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ public: !c.public }),
   });
-  c.public = res.public ? 1 : 0;
+  // hiding one clears its reports on the server too
+  changedCreation(c.id, (x) => { x.public = res.public ? 1 : 0; if (!res.public) { x.reports = 0; x.reasons = null; } });
+  $('viewerDismiss').hidden = !c.reports;
+  $('viewerMeta').textContent = viewerText(c);
   $('viewerPublic').textContent = c.public ? 'Hide from gallery' : 'Show in gallery';
-  c.caption.textContent = `${when(c.ts)}, ${countryName(c.country)}${c.public ? ', in gallery' : ', private'}${c.likes ? `, ${c.likes} ${c.likes === 1 ? 'like' : 'likes'}` : ''}`;
+});
+$('viewerDismiss').addEventListener('click', async () => {
+  if (!current) return;
+  const { c } = current;
+  await api(`api/creations/${c.id}/reports`, { method: 'DELETE' });
+  changedCreation(c.id, (x) => { x.reports = 0; x.reasons = null; });
+  $('viewerDismiss').hidden = true;
+  $('viewerMeta').textContent = viewerText(c);
 });
 $('more').addEventListener('click', loadMore);
 
@@ -300,5 +358,6 @@ for (const b of document.querySelectorAll('.filters button')) {
 loadStats(days);
 loadFrames().then((f) => {
   frames = f;
+  loadReported();
   loadMore();
 });

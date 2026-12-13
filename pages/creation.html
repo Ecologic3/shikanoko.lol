@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>Shikanoko number {{ID}}</title>
+  <title>Shikanoko GIF #{{ID}}</title>
   <meta name="description" content="A shikanoko deer GIF. Make your own with any picture.">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Shikanoko GIF maker">
-  <meta property="og:title" content="Shikanoko number {{ID}}">
+  <meta property="og:title" content="Shikanoko GIF #{{ID}}">
   <meta property="og:description" content="Make your own with any picture.">
   <meta property="og:url" content="{{PAGE_URL}}">
   <meta property="og:image" content="{{IMAGE_URL}}">
@@ -24,25 +24,26 @@
   <header class="masthead">
     <a href="/"><img src="/logo.webp" alt="Back to the GIF maker" width="56" height="56"></a>
     <div>
-      <h1>Number {{ID}}</h1>
+      <h1>#{{ID}}</h1>
       <p id="made">From the shikanoko gallery.</p>
     </div>
     <nav class="nav"><a class="button solid" href="/">Make your own</a></nav>
   </header>
 
   <main class="creation-page">
-    <div class="screen"><canvas id="canvas" width="498" height="282" aria-label="Creation number {{ID}}"></canvas></div>
+    <div class="screen"><canvas id="canvas" width="498" height="282" aria-label="GIF #{{ID}}, playing"></canvas></div>
     <div class="creation-actions">
       <span id="like"></span>
       <button type="button" class="solid" id="download">Download GIF</button>
       <button type="button" id="mp4" hidden>Download MP4</button>
       <button type="button" id="copy">Copy link</button>
       <a class="button" href="/gallery">See the gallery</a>
+      <span id="report" class="report-slot"></span>
     </div>
   </main>
 
   <footer class="foot">
-    <p>Something here that shouldn't be? Email the address in the <a href="/terms">terms</a> with its number.</p>
+    <p>Something here that shouldn't be? Report it, or email the address in the <a href="/terms">terms</a> with this page's link.</p>
     <p><a href="/">GIF maker</a> <a href="/gallery">Gallery</a> <a href="/privacy">Privacy policy</a> <a href="/terms">Terms of use</a></p>
   </footer>
 </body>

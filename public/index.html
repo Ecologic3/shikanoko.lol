@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; media-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self'; font-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Shikanoko GIF maker</title>
   <meta name="description" content="Put any picture inside the shikanoko deer's head and save it as a GIF. Free, made right in your browser.">
   <meta name="theme-color" content="#e6eed3">
@@ -21,7 +21,7 @@
     <img src="logo.webp" alt="" width="56" height="56">
     <div>
       <h1>Shikanoko GIF maker</h1>
-      <p>Put any picture inside the deer's head and save it as a GIF.</p>
+      <p>Any picture, GIF or video inside the deer's head, saved as a GIF or MP4.</p>
     </div>
     <nav class="nav"><a class="button" href="/gallery">See the gallery</a></nav>
   </header>
@@ -44,9 +44,9 @@
       <li class="step">
         <h2><span class="num">1</span> Pick a picture</h2>
         <label class="upload" for="file">
-          <input type="file" id="file" accept="image/*">
+          <input type="file" id="file" accept="image/*,video/*">
           <span class="button upload-button">Choose a picture</span>
-          <span class="upload-sub" id="fileName">or drop or paste it anywhere</span>
+          <span class="upload-sub" id="fileName">or drop or paste it anywhere. GIFs and videos move.</span>
         </label>
       </li>
 
@@ -61,6 +61,10 @@
           <div class="pair">
             <button type="button" id="fitCover">Fill opening</button>
             <button type="button" id="fitContain">Show all</button>
+          </div>
+          <div class="pair">
+            <button type="button" id="flip">Flip</button>
+            <button type="button" id="rotate">Rotate</button>
           </div>
           <label class="row" for="bg">
             <span>Background</span>
@@ -83,6 +87,15 @@
           <span>Pause at the end</span>
           <input type="range" id="hold" min="0" max="3000" step="100" value="0">
           <output id="holdOut" for="hold">0.0 s</output>
+        </label>
+        <label class="row" for="speed">
+          <span>Speed</span>
+          <input type="range" id="speed" min="0.5" max="2" step="0.25" value="1">
+          <output id="speedOut" for="speed">1×</output>
+        </label>
+        <label class="check" for="boomerang">
+          <input type="checkbox" id="boomerang">
+          <span>Close the head again at the end</span>
         </label>
         <label class="check" for="public">
           <input type="checkbox" id="public" checked>

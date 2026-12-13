@@ -18,6 +18,16 @@ const INTRO_DELAY = 40;
 const OPEN_COUNT = 16;
 const OPEN_DELAY = 80;
 
+// A moving picture is kept as a strip of HOLE-sized frames, one under the other, one frame
+// per 80 ms of the animation. A strip of one frame is a still picture. server/app.py keeps
+// its own copy of these numbers and of timeline() below.
+export const PIC_TICK = OPEN_DELAY;
+export const MAX_PIC_FRAMES = 56;
+export const MAX_HOLD = 3000;
+
+// How many picture frames a hole image (a strip) holds.
+export const picCount = (hole) => Math.max(1, Math.round(hole.height / HOLE.h));
+
 const pad = (n) => String(n).padStart(2, '0');
 
 function loadImage(src) {
@@ -43,26 +53,47 @@ export function loadFrames() {
   return framesPromise;
 }
 
-// List of { frame, open, delay } for one loop of the animation.
-export function timeline(frames, { intro, hold }) {
+// GIF delays count in 10 ms steps, and browsers slow anything under 20 ms down to 100 ms.
+const scaled = (delay, speed) => Math.max(20, Math.round(delay / speed / 10) * 10);
+
+// List of { frame, open, delay, pic } for one loop of the animation; pic is the picture frame
+// to show (taken modulo the strip's length). pics is how many frames the picture has.
+// speed 0.5-2 scales every delay; boomerang closes the head again at the end.
+export function timeline(frames, { intro, hold, speed = 1, boomerang = false }, pics = 1) {
   const out = [];
-  if (intro) {
-    for (const f of frames.intro) out.push({ frame: f, open: false, delay: INTRO_DELAY });
-  }
+  let pic = 0;
+  const shut = (f) => out.push({ frame: f, open: false, delay: INTRO_DELAY, pic: 0 });
+  const open = (f, delay) => out.push({ frame: f, open: true, delay, pic: pic++ });
+  if (intro) frames.intro.forEach(shut);
   frames.open.forEach((f, i) => {
-    out.push({ frame: f, open: true, delay: OPEN_DELAY + (i === OPEN_COUNT - 1 ? hold : 0) });
+    // a still picture holds on one long frame; a moving one keeps moving through the pause
+    open(f, OPEN_DELAY + (i === OPEN_COUNT - 1 && pics === 1 ? hold : 0));
   });
+  if (pics > 1 && hold > 0) {
+    const steps = Math.ceil(hold / PIC_TICK);
+    for (let j = 0; j < steps; j++) open(frames.open[OPEN_COUNT - 1], j < steps - 1 ? PIC_TICK : hold - PIC_TICK * (steps - 1));
+  }
+  if (boomerang) {
+    // back through the opening (and the fade-in), without repeating the frame the loop starts on
+    for (let i = OPEN_COUNT - 2; i >= (intro ? 0 : 1); i--) open(frames.open[i], OPEN_DELAY);
+    if (intro) for (let i = INTRO_COUNT - 1; i >= 1; i--) shut(frames.intro[i]);
+  }
+  for (const item of out) item.delay = scaled(item.delay, speed);
   return out;
 }
 
-// Draws one finished frame: the hole image (HOLE.w x HOLE.h) under the deer.
+// Draws one finished frame: picture frame item.pic of the hole image under the deer.
 export function drawFrame(g, item, holeImage) {
   if (item.open) {
     g.clearRect(0, 0, W, H);
-    g.drawImage(holeImage, HOLE.x, HOLE.y, HOLE.w, HOLE.h);
+    const sy = (item.pic % picCount(holeImage)) * HOLE.h;
+    g.drawImage(holeImage, 0, sy, HOLE.w, HOLE.h, HOLE.x, HOLE.y, HOLE.w, HOLE.h);
   }
   g.drawImage(item.frame, 0, 0, W, H);
 }
+
+// The frame to hold while the picture is being moved: fully open.
+const openedItem = (list) => list.find((it) => it.open && it.pic === OPEN_COUNT - 1) || list[list.length - 1];
 
 const nextPaint = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 
@@ -73,17 +104,17 @@ const CLEAR_BELOW = 128;
 function hasClearPixels(holeImage) {
   const c = document.createElement('canvas');
   c.width = HOLE.w;
-  c.height = HOLE.h;
+  c.height = HOLE.h * picCount(holeImage);
   const g = c.getContext('2d', { willReadFrequently: true });
-  g.drawImage(holeImage, 0, 0, HOLE.w, HOLE.h);
-  const { data } = g.getImageData(0, 0, HOLE.w, HOLE.h);
+  g.drawImage(holeImage, 0, 0, c.width, c.height);
+  const { data } = g.getImageData(0, 0, c.width, c.height);
   for (let p = 3; p < data.length; p += 4) if (data[p] < CLEAR_BELOW) return true;
   return false;
 }
 
 // Encodes the whole loop to a GIF Blob. onProgress gets 0..1.
 export async function encodeGif(frames, holeImage, settings, onProgress = () => {}) {
-  const list = timeline(frames, settings);
+  const list = timeline(frames, settings, picCount(holeImage));
   const c = document.createElement('canvas');
   c.width = W;
   c.height = H;
@@ -131,7 +162,7 @@ export async function mp4Supported() {
 
 // Encodes the whole loop to an MP4 Blob, with the same frames and timing as the GIF.
 export async function encodeMp4(frames, holeImage, settings, onProgress = () => {}) {
-  const list = timeline(frames, settings);
+  const list = timeline(frames, settings, picCount(holeImage));
   const c = document.createElement('canvas');
   c.width = W;
   c.height = H;
@@ -179,7 +210,7 @@ export async function encodeMp4(frames, holeImage, settings, onProgress = () => 
 // every open frame, so live edits show up straight away.
 export function player(canvas, frames, getHole, getSettings) {
   const g = canvas.getContext('2d');
-  let list = timeline(frames, getSettings());
+  let list = timeline(frames, getSettings(), picCount(getHole()));
   let index = 0;
   let shownAt = 0;
   let pinned = false;
@@ -187,7 +218,7 @@ export function player(canvas, frames, getHole, getSettings) {
   let raf = 0;
 
   const render = () => {
-    drawFrame(g, pinned ? list[list.length - 1] : list[index], getHole());
+    drawFrame(g, pinned ? openedItem(list) : list[index], getHole());
   };
   const tick = (now) => {
     if (!pinned && !paused) {
@@ -206,7 +237,7 @@ export function player(canvas, frames, getHole, getSettings) {
   return {
     // settings changed: rebuild the timeline
     update() {
-      list = timeline(frames, getSettings());
+      list = timeline(frames, getSettings(), picCount(getHole()));
       if (index >= list.length) index = 0;
       render();
     },

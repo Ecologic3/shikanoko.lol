@@ -16,15 +16,18 @@
     <a href="/"><img src="/logo.webp" alt="Back to the GIF maker" width="56" height="56"></a>
     <div>
       <h1>Gallery</h1>
-      <p>Deer made by everyone. Open one to play it.</p>
+      <p id="count">Every deer people chose to share.</p>
     </div>
     <nav class="nav"><a class="button solid" href="/">Make your own</a></nav>
   </header>
 
   <main class="gallery-page">
-    <div class="sort" role="group" aria-label="Order">
-      <button type="button" data-sort="new" aria-pressed="true">Newest</button>
-      <button type="button" data-sort="top" aria-pressed="false">Most liked</button>
+    <div class="gallery-tools">
+      <div class="sort" role="group" aria-label="Order">
+        <button type="button" data-sort="new" aria-pressed="true">Newest</button>
+        <button type="button" data-sort="top" aria-pressed="false">Most liked</button>
+      </div>
+      <button type="button" id="random">Random one</button>
     </div>
     <div class="gallery" id="gallery"></div>
     <p class="empty-state" id="empty" hidden>Nothing here yet. <a href="/">Make the first one</a>.</p>
@@ -49,7 +52,7 @@
   </dialog>
 
   <footer class="foot">
-    <p>Something here that shouldn't be? Email the address in the <a href="/terms">terms</a> with its number.</p>
+    <p>Something here that shouldn't be? Report it, or email the address in the <a href="/terms">terms</a> with its link.</p>
     <p><a href="/">GIF maker</a> <a href="/privacy">Privacy policy</a> <a href="/terms">Terms of use</a></p>
   </footer>
 </body>

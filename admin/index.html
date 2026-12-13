@@ -46,6 +46,12 @@
 
     <section class="tops" id="tops"></section>
 
+    <section class="gallery-wrap reported-wrap" id="reportedWrap" hidden>
+      <h2>Reported</h2>
+      <p class="hint">Hiding, deleting or dismissing clears its reports.</p>
+      <div class="gallery" id="reported"></div>
+    </section>
+
     <section class="gallery-wrap">
       <h2>Creations</h2>
       <div class="gallery" id="gallery"></div>
@@ -60,6 +66,7 @@
     <div class="buttons">
       <button type="button" class="solid" id="viewerDownload">Download GIF</button>
       <button type="button" id="viewerPublic">Hide from gallery</button>
+      <button type="button" id="viewerDismiss" hidden>Dismiss reports</button>
       <button type="button" id="viewerDelete">Delete</button>
       <button type="button" id="viewerClose">Close</button>
     </div>

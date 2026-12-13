@@ -1,6 +1,9 @@
 # Shikanoko GIF Maker
 
 Make your own shikanoko deer GIF: the deer head opens up and your image appears inside.
+A GIF, animated WebP or video keeps moving inside the head (its first 4.5 seconds,
+read with `ImageDecoder` where the browser has it, Chrome and Firefox; Safari gets the first frame of a GIF
+but can still use videos).
 
 The GIF is made in the visitor's browser with [gifenc](https://github.com/mattdesl/gifenc)
 (MIT, vendored in `public/vendor/`), so the server does almost no work. The server
@@ -13,7 +16,8 @@ counts visits, keeps every creation and gives you a password protected dashboard
   cut down to Latin plus the kana of the chant, about 57 KB together
 - `admin/`: the dashboard at `/admin/` (stats, charts, gallery of creations)
 - `server/app.py`: Flask app serving both, plus the small API
-- `data/` (created at runtime, not in git): `stats.db` (SQLite), `creations/*.webp`, `previews/*.jpg` (link preview images, rebuilt on demand),
+- `data/` (created at runtime, not in git): `stats.db` (SQLite), `creations/*.webp`, `previews/*.jpg` and `*.gif` (link previews, rebuilt on demand: Discord's crawler gets the
+  animated GIF, built by the server at most 200 times an hour, everyone else the still JPG),
   `secret.key` (makes like codes, keep it with the backup), `country.mmdb`
 
 ## What gets stored
@@ -22,15 +26,20 @@ counts visits, keeps every creation and gives you a password protected dashboard
   browser, OS, device type, bot or not. Unique visitors are counted per day with a hash
   of IP + user agent and a daily salt.
 - **Creations**: shown on `/gallery` unless the visitor unticks the box (ticked by default). The picture inside the deer exactly as it shows in the GIF (173 x 274,
-  re-encoded as lossless WebP by the server), the IP address and country it came from,
-  plus the intro and pause settings. The
+  re-encoded as lossless WebP by the server; a moving picture is a strip of up to 56 such frames,
+  one per 80 ms, stored as lossy WebP), the IP address and country it came from,
+  plus the intro, pause, speed and "close again" settings. The
   original uploaded file never leaves the browser. The admin page rebuilds the exact
-  GIF from that, byte for byte. Each public one also gets a share page at `/g/<number>`.
+  GIF from that, byte for byte for still pictures. Each public one also gets a share page at `/g/<number>`.
   Right after making it, the visitor can take it out of the gallery themselves (a one-time key
   only their tab has).
 - **Likes**: one per creation per IP address, stored as an HMAC of the IP with `secret.key`.
   Liking again takes it back, bots and cross-site requests are refused, and each address
   gets at most 120 likes an hour.
+- **Reports**: anyone can report a public creation from the gallery or its page, with one of four
+  reasons. Stored like likes (one per creation per address, HMAC code), at most 20 an hour per
+  address. Reported creations that are still public are listed first on the dashboard; hiding or
+  deleting one, or dismissing its reports, deletes its reports.
 
 The page tells visitors both of these things and links the privacy policy.
 

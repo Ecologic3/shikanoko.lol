@@ -1,5 +1,5 @@
 import { W, H, loadFrames, timeline, drawFrame, player } from './render.js';
-import { likeButton, copyLink, downloadButtons } from './social.js';
+import { likeButton, reportButton, copyLink, downloadButtons, closeOnClickOutside } from './social.js';
 
 const $ = (id) => document.getElementById(id);
 const PAGE = 36;
@@ -25,7 +25,7 @@ function addCard(c) {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'shot';
-  btn.setAttribute('aria-label', `Play number ${c.id}`);
+  btn.setAttribute('aria-label', `Play GIF #${c.id}`);
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
@@ -49,7 +49,8 @@ async function loadMore() {
   let q = `limit=${PAGE}&sort=${sort}`;
   if (cursor !== null) q += sort === 'top' ? `&offset=${cursor}` : `&before=${cursor}`;
   const r = await fetch(`/api/gallery?${q}`);
-  const { creations } = await r.json();
+  const { creations, total } = await r.json();
+  if (total) $('count').textContent = `${total} deer so far.`;
   creations.forEach(addCard);
   if (creations.length) cursor = sort === 'top' ? (cursor || 0) + creations.length : creations[creations.length - 1].id;
   $('more').hidden = creations.length < PAGE;
@@ -69,10 +70,10 @@ function setSort(next) {
 
 function open(c, hole) {
   current?.player.stop();
-  const settings = { intro: !!c.intro, hold: c.hold };
+  const settings = { intro: !!c.intro, hold: c.hold, speed: c.speed, boomerang: !!c.boomerang };
   current = { c, hole, settings, player: player($('viewerCanvas'), frames, () => hole, () => settings) };
-  $('viewerMeta').textContent = `Number ${c.id}, made ${new Date(c.ts * 1000).toLocaleDateString('en', { dateStyle: 'medium' })}`;
-  $('viewerLike').replaceChildren(likeButton(c, () => cards.get(c.id)?.refresh()));
+  $('viewerMeta').textContent = `#${c.id}, made ${new Date(c.ts * 1000).toLocaleDateString('en', { dateStyle: 'medium' })}`;
+  $('viewerLike').replaceChildren(reportButton(c), likeButton(c, () => cards.get(c.id)?.refresh()));
   $('viewerPage').href = `/g/${c.id}`;
   $('viewer').showModal();
 }
@@ -82,10 +83,17 @@ $('viewer').addEventListener('close', () => {
   current = null;
 });
 $('viewerClose').addEventListener('click', () => $('viewer').close());
+closeOnClickOutside($('viewer'));
 $('viewerCopy').addEventListener('click', () => current && copyLink(current.c.id, $('viewerCopy')));
 downloadButtons($('viewerDownload'), $('viewerMp4'), () => current && { id: current.c.id, frames, hole: current.hole, settings: current.settings });
 for (const b of document.querySelectorAll('.sort button')) b.addEventListener('click', () => setSort(b.dataset.sort));
 $('more').addEventListener('click', loadMore);
+$('random').addEventListener('click', async () => {
+  const r = await fetch('/api/gallery/random').catch(() => null);
+  if (!r?.ok) return;
+  const c = await r.json();
+  open(c, await loadHole(c.id));
+});
 
 loadFrames().then((f) => {
   frames = f;

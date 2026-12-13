@@ -63,12 +63,19 @@ if not (OPERATOR_NAME and CONTACT_EMAIL):
 # The privacy policy promises this: IP addresses are wiped from all records after it.
 IP_RETENTION_DAYS = 365
 
-# Must match HOLE in public/render.js.
+# Must match HOLE, MAX_PIC_FRAMES and MAX_HOLD in public/render.js. A moving picture is a strip
+# of HOLE-sized frames, one under the other; a strip of one frame is a still picture.
 HOLE_SIZE = (173, 274)
-MAX_UPLOAD = 2 * 1024 * 1024
+MAX_PIC_FRAMES = 56
+MAX_HOLD = 3000
+SPEEDS = (0.5, 0.75, 1, 1.25, 1.5, 1.75, 2)
+MAX_UPLOAD = 8 * 1024 * 1024
+PREVIEW_GIFS_PER_HOUR = 200     # for the whole site: each animated link preview is built once
 CREATIONS_PER_HOUR = 30         # per IP address
 CREATIONS_PER_HOUR_ALL = 600    # for the whole site, so many addresses together can't fill the disk
 LIKES_PER_HOUR = 120            # per IP address
+REPORTS_PER_HOUR = 20           # per IP address
+REPORT_REASONS = ("sexual", "hateful", "private", "other")  # must match REASONS in public/social.js
 VISITS_LOGGED_PER_HOUR = 60     # per IP address, reloads past this are not written to the database
 
 CREATIONS.mkdir(parents=True, exist_ok=True)
@@ -145,6 +152,13 @@ CREATE TABLE IF NOT EXISTS likes (
     ts INTEGER NOT NULL,
     PRIMARY KEY (creation_id, voter)
 );
+CREATE TABLE IF NOT EXISTS reports (
+    creation_id INTEGER NOT NULL,
+    reporter TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    PRIMARY KEY (creation_id, reporter)
+);
 CREATE TABLE IF NOT EXISTS salts (
     day TEXT PRIMARY KEY,
     salt BLOB NOT NULL
@@ -180,6 +194,10 @@ with sqlite3.connect(DB_PATH) as conn:
         conn.execute("ALTER TABLE creations ADD COLUMN likes INTEGER NOT NULL DEFAULT 0")
     if "owner_key" not in cols:
         conn.execute("ALTER TABLE creations ADD COLUMN owner_key TEXT NOT NULL DEFAULT ''")
+    if "speed" not in cols:
+        conn.execute("ALTER TABLE creations ADD COLUMN speed REAL NOT NULL DEFAULT 1")
+    if "boomerang" not in cols:
+        conn.execute("ALTER TABLE creations ADD COLUMN boomerang INTEGER NOT NULL DEFAULT 0")
     conn.execute("CREATE INDEX IF NOT EXISTS creations_public ON creations (public, id)")
     conn.execute("CREATE INDEX IF NOT EXISTS creations_top ON creations (public, likes, id)")
 
@@ -410,14 +428,18 @@ def save_creation():
         intro = bool(settings.get("intro", True))
         public = settings.get("public") is True
         hold = int(settings.get("hold", 0))
+        speed = float(settings.get("speed", 1))
+        boomerang = settings.get("boomerang") is True
     except (ValueError, TypeError, AttributeError):
         return jsonify(error="bad settings"), 400
-    if not upload or not 0 <= hold <= 3000:
+    if not upload or not 0 <= hold <= MAX_HOLD or speed not in SPEEDS:
         return jsonify(error="bad request"), 400
     try:
         # only the PNG and WebP readers ever see the upload, no other image parser in Pillow
         img = Image.open(upload.stream, formats=("PNG", "WEBP"))
-        if img.size != HOLE_SIZE or getattr(img, "n_frames", 1) != 1:
+        w, h = img.size
+        if (w != HOLE_SIZE[0] or h % HOLE_SIZE[1] or not 1 <= h // HOLE_SIZE[1] <= MAX_PIC_FRAMES
+                or getattr(img, "n_frames", 1) != 1):
             return jsonify(error="bad image"), 400
         img = img.convert("RGBA")
         # keep the alpha only when something is see-through (a transparent background)
@@ -430,14 +452,17 @@ def save_creation():
     key = secrets.token_urlsafe(24)
     conn = db()
     cur = conn.execute(
-        "INSERT INTO creations (ts, day, visitor, ip, country, intro, hold, public, owner_key)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (int(time.time()), day, visitor, request.remote_addr or "", country(), int(intro), hold, int(public),
-         hashlib.sha256(key.encode()).hexdigest()),
+        "INSERT INTO creations (ts, day, visitor, ip, country, intro, hold, speed, boomerang, public, owner_key)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (int(time.time()), day, visitor, request.remote_addr or "", country(), int(intro), hold, speed,
+         int(boomerang), int(public), hashlib.sha256(key.encode()).hexdigest()),
     )
     # re-encoded by us, so nothing the visitor sent is stored as-is
     buf = io.BytesIO()
-    img.save(buf, "WEBP", lossless=True, method=4)
+    if img.height == HOLE_SIZE[1]:
+        img.save(buf, "WEBP", lossless=True, method=4)
+    else:  # a moving picture: lossless would be several MB
+        img.save(buf, "WEBP", quality=88, method=4)
     (CREATIONS / f"{cur.lastrowid}.webp").write_bytes(buf.getvalue())
     conn.commit()
     return jsonify(ok=True, id=cur.lastrowid, public=public, key=key), 201
@@ -457,6 +482,7 @@ def unpublish(cid):
             row["owner_key"], hashlib.sha256(key.encode()).hexdigest()):
         return jsonify(error="not allowed"), 403
     conn.execute("UPDATE creations SET public = 0 WHERE id = ?", (cid,))
+    conn.execute("DELETE FROM reports WHERE creation_id = ?", (cid,))  # out of the gallery: dealt with
     conn.commit()
     return jsonify(ok=True, public=False)
 
@@ -489,6 +515,27 @@ def toggle_like(cid):
     return jsonify(liked=liked, likes=likes)
 
 
+@app.post("/api/creations/<int:cid>/report")
+def report(cid):
+    ua = request.headers.get("User-Agent", "")
+    if not same_origin() or not ua or BOT_RE.search(ua):
+        return jsonify(error="not allowed"), 403
+    reason = (request.get_json(silent=True) or {}).get("reason")
+    if reason not in REPORT_REASONS:
+        return jsonify(error="bad reason"), 400
+    reporter = voter_code()
+    if rate_limited("report:" + reporter, REPORTS_PER_HOUR):
+        return jsonify(error="too many"), 429
+    conn = db()
+    if not conn.execute("SELECT 1 FROM creations WHERE id = ? AND public = 1", (cid,)).fetchone():
+        return jsonify(error="not found"), 404
+    # one report per address and creation: reporting again only changes the reason
+    conn.execute("INSERT OR REPLACE INTO reports (creation_id, reporter, reason, ts) VALUES (?, ?, ?, ?)",
+                 (cid, reporter, reason, int(time.time())))
+    conn.commit()
+    return jsonify(reported=True)
+
+
 # ---------- public gallery ----------
 
 @app.get("/gallery")
@@ -502,33 +549,46 @@ def gallery_page():
 def gallery_list():
     # only what the gallery needs: never IP, country or visitor codes
     limit = max(1, min(request.args.get("limit", 36, type=int), 100))
-    fields = ("SELECT id, ts, intro, hold, likes,"
-              " EXISTS (SELECT 1 FROM likes WHERE creation_id = creations.id AND voter = ?) AS liked"
+    fields = ("SELECT id, ts, intro, hold, speed, boomerang, likes,"
+              " EXISTS (SELECT 1 FROM likes WHERE creation_id = creations.id AND voter = :v) AS liked,"
+              " EXISTS (SELECT 1 FROM reports WHERE creation_id = creations.id AND reporter = :v) AS reported"
               " FROM creations WHERE public = 1")
     voter = voter_code()
     if request.args.get("sort") == "top":
         offset = max(0, min(request.args.get("offset", 0, type=int), 100_000))
-        rows = db().execute(fields + " ORDER BY likes DESC, id DESC LIMIT ? OFFSET ?",
-                            (voter, limit, offset)).fetchall()
+        rows = db().execute(fields + " ORDER BY likes DESC, id DESC LIMIT :limit OFFSET :offset",
+                            {"v": voter, "limit": limit, "offset": offset}).fetchall()
     else:
         before = request.args.get("before", type=int) or 2**62
-        rows = db().execute(fields + " AND id < ? ORDER BY id DESC LIMIT ?", (voter, before, limit)).fetchall()
-    return jsonify(creations=[dict(r) for r in rows])
+        rows = db().execute(fields + " AND id < :before ORDER BY id DESC LIMIT :limit",
+                            {"v": voter, "before": before, "limit": limit}).fetchall()
+    total = db().execute("SELECT COUNT(*) FROM creations WHERE public = 1").fetchone()[0]
+    return jsonify(creations=[dict(r) for r in rows], total=total)
 
 
 @app.get("/api/gallery/<int:cid>")
 def gallery_one(cid):
     row = db().execute(
-        "SELECT id, ts, intro, hold, likes,"
-        " EXISTS (SELECT 1 FROM likes WHERE creation_id = creations.id AND voter = ?) AS liked"
-        " FROM creations WHERE id = ? AND public = 1", (voter_code(), cid)).fetchone()
+        "SELECT id, ts, intro, hold, speed, boomerang, likes,"
+        " EXISTS (SELECT 1 FROM likes WHERE creation_id = creations.id AND voter = :v) AS liked,"
+        " EXISTS (SELECT 1 FROM reports WHERE creation_id = creations.id AND reporter = :v) AS reported"
+        " FROM creations WHERE id = :id AND public = 1", {"v": voter_code(), "id": cid}).fetchone()
     if not row:
         abort(404)
     return jsonify(dict(row))
 
 
+@app.get("/api/gallery/random")
+def gallery_random():
+    row = db().execute("SELECT id FROM creations WHERE public = 1 ORDER BY RANDOM() LIMIT 1").fetchone()
+    if not row:
+        abort(404)
+    return gallery_one(row["id"])
+
+
 def public_creation(cid):
-    row = db().execute("SELECT id, ts, intro, hold FROM creations WHERE id = ? AND public = 1", (cid,)).fetchone()
+    row = db().execute("SELECT id, ts, intro, hold, speed, boomerang FROM creations WHERE id = ? AND public = 1",
+                       (cid,)).fetchone()
     if not row or not (CREATIONS / f"{cid}.webp").exists():
         abort(404)
     return row
@@ -539,9 +599,82 @@ def share_page(cid):
     row = public_creation(cid)
     base = request.url_root.rstrip("/")
     text = (PAGES / "creation.html").read_text(encoding="utf-8")
-    for k, v in {"ID": str(row["id"]), "PAGE_URL": f"{base}/g/{row['id']}", "IMAGE_URL": f"{base}/g/{row['id']}.jpg"}.items():
+    # Discord plays an animated GIF in its link preview; other apps get the small still picture
+    ext = "gif" if "Discordbot" in request.headers.get("User-Agent", "") else "jpg"
+    for k, v in {"ID": str(row["id"]), "PAGE_URL": f"{base}/g/{row['id']}",
+                 "IMAGE_URL": f"{base}/g/{row['id']}.{ext}"}.items():
         text = text.replace("{{" + k + "}}", html.escape(v))
     return Response(text, mimetype="text/html", headers={"Cache-Control": "no-cache"})
+
+
+# ---------- link previews ----------
+
+# A copy of timeline() in public/render.js, for previews made here: (frame name, open, delay, pic).
+INTRO_COUNT, INTRO_DELAY, OPEN_COUNT, OPEN_DELAY = 24, 40, 16, 80
+PIC_TICK = OPEN_DELAY
+HOLE_AT = (163, 8)
+
+
+def timeline(intro, hold, speed, boomerang, pics):
+    out = []
+    pic = 0
+
+    def shut(i):
+        out.append((f"intro-{i:02d}", False, INTRO_DELAY, 0))
+
+    def opened(i, delay):
+        nonlocal pic
+        out.append((f"open-{i:02d}", True, delay, pic))
+        pic += 1
+
+    if intro:
+        for i in range(INTRO_COUNT):
+            shut(i)
+    for i in range(OPEN_COUNT):
+        opened(i, OPEN_DELAY + (hold if i == OPEN_COUNT - 1 and pics == 1 else 0))
+    if pics > 1 and hold > 0:
+        steps = -(-hold // PIC_TICK)
+        for j in range(steps):
+            opened(OPEN_COUNT - 1, PIC_TICK if j < steps - 1 else hold - PIC_TICK * (steps - 1))
+    if boomerang:
+        for i in range(OPEN_COUNT - 2, -1 if intro else 0, -1):
+            opened(i, OPEN_DELAY)
+        if intro:
+            for i in range(INTRO_COUNT - 1, 0, -1):
+                shut(i)
+    # Math.round in JavaScript rounds halves up, so the same here (Python's round() would not)
+    return [(f, o, max(20, int(d / speed / 10 + 0.5) * 10), p) for f, o, d, p in out]
+
+
+deer_cache = {}
+preview_lock = threading.Lock()  # one GIF at a time: each takes a few seconds and ~50 MB
+
+
+def deer(name):
+    if name not in deer_cache:
+        deer_cache[name] = Image.open(PUBLIC / "frames" / f"{name}.webp").convert("RGBA")
+    return deer_cache[name]
+
+
+def picture_frames(cid):
+    strip = Image.open(CREATIONS / f"{cid}.webp").convert("RGBA")
+    w, h = HOLE_SIZE
+    return [strip.crop((0, i * h, w, (i + 1) * h)) for i in range(max(1, strip.height // h))]
+
+
+def composite(name, opened, pic):
+    # previews can't be see-through: a transparent background shows as black
+    out = Image.new("RGBA", deer(name).size, (0, 0, 0, 255))
+    if opened:
+        out.alpha_composite(pic, HOLE_AT)
+    out.alpha_composite(deer(name))
+    return out.convert("RGB")
+
+
+def write_preview(path, save):
+    tmp = path.with_suffix(f".{secrets.token_hex(4)}.tmp")
+    save(tmp)
+    tmp.replace(path)
 
 
 @app.get("/g/<int:cid>.jpg")
@@ -550,15 +683,32 @@ def share_preview(cid):
     public_creation(cid)
     path = PREVIEWS / f"{cid}.jpg"
     if not path.exists():
-        frame = Image.open(PUBLIC / "frames" / "open-15.webp").convert("RGBA")
-        # JPEG can't be see-through: a transparent background shows as black
-        out = Image.new("RGBA", frame.size, (0, 0, 0, 255))
-        out.alpha_composite(Image.open(CREATIONS / f"{cid}.webp").convert("RGBA"), (163, 8))
-        out.alpha_composite(frame)
-        tmp = path.with_suffix(f".{secrets.token_hex(4)}.tmp")
-        out.convert("RGB").save(tmp, "JPEG", quality=90)
-        tmp.replace(path)
+        pics = picture_frames(cid)
+        still = composite(f"open-{OPEN_COUNT - 1:02d}", True, pics[(OPEN_COUNT - 1) % len(pics)])
+        write_preview(path, lambda tmp: still.save(tmp, "JPEG", quality=90))
     resp = send_file(path, mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "public, max-age=600"
+    return resp
+
+
+@app.get("/g/<int:cid>.gif")
+def share_preview_gif(cid):
+    """The whole animation, for chat apps that play GIFs in link previews (Discord). Built here
+    from the stored picture and the deer frames, never taken from a visitor."""
+    row = public_creation(cid)
+    path = PREVIEWS / f"{cid}.gif"
+    if not path.exists():
+        with preview_lock:
+            if not path.exists():
+                if rate_limited("preview:all", PREVIEW_GIFS_PER_HOUR):
+                    abort(429)
+                pics = picture_frames(cid)
+                items = timeline(bool(row["intro"]), row["hold"], row["speed"], bool(row["boomerang"]), len(pics))
+                frames = [composite(name, opened, pics[pic % len(pics)]) for name, opened, _, pic in items]
+                write_preview(path, lambda tmp: frames[0].save(
+                    tmp, "GIF", save_all=True, append_images=frames[1:],
+                    duration=[d for _, _, d, _ in items], loop=0))
+    resp = send_file(path, mimetype="image/gif")
     resp.headers["Cache-Control"] = "public, max-age=600"
     return resp
 
@@ -648,9 +798,11 @@ def admin_delete_creation(cid):
     conn = db()
     conn.execute("DELETE FROM creations WHERE id = ?", (cid,))
     conn.execute("DELETE FROM likes WHERE creation_id = ?", (cid,))
+    conn.execute("DELETE FROM reports WHERE creation_id = ?", (cid,))
     conn.commit()
     (CREATIONS / f"{cid}.webp").unlink(missing_ok=True)
     (PREVIEWS / f"{cid}.jpg").unlink(missing_ok=True)
+    (PREVIEWS / f"{cid}.gif").unlink(missing_ok=True)
     return jsonify(ok=True)
 
 
@@ -659,19 +811,40 @@ def admin_set_public(cid):
     public = (request.get_json(silent=True) or {}).get("public") is True
     conn = db()
     conn.execute("UPDATE creations SET public = ? WHERE id = ?", (int(public), cid))
+    if not public:  # hidden: the reports are dealt with, and the privacy policy says they then go
+        conn.execute("DELETE FROM reports WHERE creation_id = ?", (cid,))
     conn.commit()
     return jsonify(ok=True, public=public)
+
+
+ADMIN_FIELDS = ("SELECT id, ts, country, intro, hold, speed, boomerang, public, likes,"
+                " (SELECT COUNT(*) FROM reports WHERE creation_id = creations.id) AS reports,"
+                " (SELECT group_concat(reason) FROM reports WHERE creation_id = creations.id) AS reasons"
+                " FROM creations")
 
 
 @app.get("/admin/api/creations")
 def admin_creations():
     before = request.args.get("before", type=int) or 2**62
     limit = min(request.args.get("limit", 48, type=int), 200)
-    rows = db().execute(
-        "SELECT id, ts, country, intro, hold, public, likes FROM creations WHERE id < ? ORDER BY id DESC LIMIT ?",
-        (before, limit),
-    ).fetchall()
+    rows = db().execute(ADMIN_FIELDS + " WHERE id < ? ORDER BY id DESC LIMIT ?", (before, limit)).fetchall()
     return jsonify(creations=[dict(r) for r in rows])
+
+
+@app.get("/admin/api/reported")
+def admin_reported():
+    rows = db().execute(
+        ADMIN_FIELDS + " WHERE public = 1 AND id IN (SELECT creation_id FROM reports)"
+        " ORDER BY reports DESC, id DESC LIMIT 200").fetchall()
+    return jsonify(creations=[dict(r) for r in rows])
+
+
+@app.delete("/admin/api/creations/<int:cid>/reports")
+def admin_dismiss_reports(cid):
+    conn = db()
+    conn.execute("DELETE FROM reports WHERE creation_id = ?", (cid,))
+    conn.commit()
+    return jsonify(ok=True)
 
 
 def top(conn, column, start, limit=8):

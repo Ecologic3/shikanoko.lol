@@ -1,8 +1,11 @@
-import { HOLE, loadFrames, encodeGif, encodeMp4, mp4Supported, player } from './render.js';
+import { HOLE, PIC_TICK, MAX_PIC_FRAMES, loadFrames, encodeGif, encodeMp4, mp4Supported, player } from './render.js';
 import { copyLink } from './social.js';
 
 // Uploaded images are scaled down to this before use, plenty for the hole.
 const MAX_SOURCE_SIDE = 1200;
+// Moving pictures keep one frame per PIC_TICK, so they are kept smaller.
+const MAX_MOVING_SIDE = 480;
+const MAX_SECONDS = ((MAX_PIC_FRAMES * PIC_TICK) / 1000).toFixed(1);
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -17,7 +20,12 @@ const els = {
   fitContain: $('fitContain'),
   bg: $('bg'),
   clear: $('clear'),
+  flip: $('flip'),
+  rotate: $('rotate'),
   pause: $('pause'),
+  speed: $('speed'),
+  speedOut: $('speedOut'),
+  boomerang: $('boomerang'),
   intro: $('intro'),
   public: $('public'),
   hold: $('hold'),
@@ -40,11 +48,14 @@ const els = {
 const state = {
   frames: null,
   player: null,
-  source: null, // canvas holding the user's image
+  source: null, // the user's picture: a list of canvases, one per PIC_TICK when it moves
+  reading: 0, // counts files being read, so a slow one can't replace a newer one
   name: 'shikanoko',
   zoom: 0, // log2 multiplier on top of the "cover" scale
   offX: 0, // offset of the image centre from the hole centre, in frame pixels
   offY: 0,
+  flip: false, // mirrored left to right
+  turns: 0, // quarter turns clockwise
   dragging: null,
   resultUrl: null,
   resultFile: null,
@@ -76,31 +87,57 @@ function drawPlaceholder() {
   }
 }
 
+// The picture's size as it sits in the hole, after the quarter turns.
+function turned(img) {
+  return state.turns % 2 ? { w: img.height, h: img.width } : { w: img.width, h: img.height };
+}
+
 function coverScale(img) {
-  return Math.max(HOLE.w / img.width, HOLE.h / img.height);
+  const { w, h } = turned(img);
+  return Math.max(HOLE.w / w, HOLE.h / h);
 }
 
 function drawHole() {
-  const img = state.source;
-  if (!img) {
+  const pics = state.source;
+  if (!pics) {
+    if (hole.height !== HOLE.h) hole.height = HOLE.h;
     drawPlaceholder();
     return;
   }
-  if (els.clear.checked) {
-    holeCtx.clearRect(0, 0, HOLE.w, HOLE.h);
-  } else {
-    holeCtx.fillStyle = els.bg.value;
-    holeCtx.fillRect(0, 0, HOLE.w, HOLE.h);
-  }
-  const s = coverScale(img) * 2 ** state.zoom;
-  const w = img.width * s;
-  const h = img.height * s;
-  holeCtx.imageSmoothingEnabled = true;
-  holeCtx.imageSmoothingQuality = 'high';
-  holeCtx.drawImage(img, HOLE.w / 2 + state.offX - w / 2, HOLE.h / 2 + state.offY - h / 2, w, h);
+  // one HOLE-sized slot per picture frame, one under the other
+  if (hole.height !== HOLE.h * pics.length) hole.height = HOLE.h * pics.length;
+  const s = coverScale(pics[0]) * 2 ** state.zoom;
+  pics.forEach((img, i) => {
+    const top = i * HOLE.h;
+    holeCtx.save();
+    holeCtx.beginPath();
+    holeCtx.rect(0, top, HOLE.w, HOLE.h);
+    holeCtx.clip();
+    if (els.clear.checked) {
+      holeCtx.clearRect(0, top, HOLE.w, HOLE.h);
+    } else {
+      holeCtx.fillStyle = els.bg.value;
+      holeCtx.fillRect(0, top, HOLE.w, HOLE.h);
+    }
+    holeCtx.translate(HOLE.w / 2 + state.offX, top + HOLE.h / 2 + state.offY);
+    holeCtx.scale(state.flip ? -1 : 1, 1); // before the turn, so it always mirrors left to right
+    holeCtx.rotate((state.turns * Math.PI) / 2);
+    holeCtx.imageSmoothingEnabled = true;
+    holeCtx.imageSmoothingQuality = 'high';
+    const w = img.width * s;
+    const h = img.height * s;
+    holeCtx.drawImage(img, -w / 2, -h / 2, w, h);
+    holeCtx.restore();
+  });
 }
 
-const settings = () => ({ intro: els.intro.checked, hold: Number(els.hold.value), public: els.public.checked });
+const settings = () => ({
+  intro: els.intro.checked,
+  hold: Number(els.hold.value),
+  speed: Number(els.speed.value),
+  boomerang: els.boomerang.checked,
+  public: els.public.checked,
+});
 
 // Something changed: redraw the hole, rebuild the preview, drop the old result.
 function changed() {
@@ -111,44 +148,141 @@ function changed() {
 
 // ---------- user image ----------
 
-async function readUserImage(file) {
-  if (!file || !file.type.startsWith('image/')) throw new Error('not a picture');
-  const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, MAX_SOURCE_SIDE / Math.max(bitmap.width, bitmap.height));
+const isPicture = (f) => f.type.startsWith('image/') || f.type.startsWith('video/');
+
+// A copy of src (an image, video or decoded frame of width w and height h), at most maxSide.
+function snapshot(src, w, h, maxSide) {
+  const scale = Math.min(1, maxSide / Math.max(w, h));
   const c = document.createElement('canvas');
-  c.width = Math.max(1, Math.round(bitmap.width * scale));
-  c.height = Math.max(1, Math.round(bitmap.height * scale));
+  c.width = Math.max(1, Math.round(w * scale));
+  c.height = Math.max(1, Math.round(h * scale));
   const g = c.getContext('2d');
   g.imageSmoothingQuality = 'high';
-  g.drawImage(bitmap, 0, 0, c.width, c.height);
-  bitmap.close();
+  g.drawImage(src, 0, 0, c.width, c.height);
   return c;
 }
 
-async function useFile(file) {
+async function readStill(file) {
+  const bitmap = await createImageBitmap(file);
+  const c = snapshot(bitmap, bitmap.width, bitmap.height, MAX_SOURCE_SIDE);
+  bitmap.close();
+  return [c];
+}
+
+// Frames of an animated GIF, WebP or PNG, one per PIC_TICK. Null when it doesn't move
+// or this browser can't decode animations (Safari).
+async function readAnimated(file) {
+  if (!('ImageDecoder' in window) || !(await ImageDecoder.isTypeSupported(file.type).catch(() => false))) return null;
+  const dec = new ImageDecoder({ data: await file.arrayBuffer(), type: file.type });
   try {
-    state.source = await readUserImage(file);
+    await dec.tracks.ready;
+    await dec.completed; // frameCount is final only once the whole file is read
+    const track = dec.tracks.selectedTrack;
+    if (!track || track.frameCount < 2) return null;
+    const out = [];
+    let end = 0;
+    let i = 0;
+    for (; i < track.frameCount && out.length < MAX_PIC_FRAMES; i++) {
+      const { image } = await dec.decode({ frameIndex: i });
+      // browsers show GIF frames of under 20 ms for 100 ms
+      const ms = (image.duration ?? 0) / 1000;
+      end += ms < 20 ? 100 : ms;
+      while (out.length < MAX_PIC_FRAMES && out.length * PIC_TICK < end) {
+        out.push(snapshot(image, image.displayWidth, image.displayHeight, MAX_MOVING_SIDE));
+      }
+      image.close();
+    }
+    return { frames: out, cut: i < track.frameCount || out.length * PIC_TICK < end };
+  } finally {
+    dec.close();
+  }
+}
+
+function waitFor(el, ok, timeout = 10000) {
+  return new Promise((resolve, reject) => {
+    const done = (fn) => (e) => {
+      clearTimeout(timer);
+      el.removeEventListener(ok, onOk);
+      el.removeEventListener('error', onErr);
+      fn(e);
+    };
+    const onOk = done(resolve);
+    const onErr = done(() => reject(new Error('the video could not be read')));
+    const timer = setTimeout(onErr, timeout);
+    el.addEventListener(ok, onOk);
+    el.addEventListener('error', onErr);
+  });
+}
+
+// Frames of a video, one per PIC_TICK from its start.
+async function readVideo(file) {
+  const url = URL.createObjectURL(file);
+  const v = Object.assign(document.createElement('video'), { muted: true, playsInline: true, preload: 'auto' });
+  try {
+    const loaded = waitFor(v, 'loadeddata');
+    v.src = url;
+    await loaded;
+    const seconds = Number.isFinite(v.duration) ? v.duration : MAX_PIC_FRAMES * PIC_TICK / 1000;
+    const count = Math.max(1, Math.min(MAX_PIC_FRAMES, Math.ceil((seconds * 1000) / PIC_TICK)));
+    const out = [];
+    for (let k = 0; k < count; k++) {
+      const seeked = waitFor(v, 'seeked');
+      v.currentTime = (k * PIC_TICK) / 1000;
+      await seeked;
+      out.push(snapshot(v, v.videoWidth, v.videoHeight, MAX_MOVING_SIDE));
+    }
+    return { frames: out, cut: seconds * 1000 > count * PIC_TICK };
+  } finally {
+    v.removeAttribute('src');
+    v.load();
+    URL.revokeObjectURL(url);
+  }
+}
+
+// The picture as a list of frames, plus a note for the hint below the preview.
+async function readUserImage(file) {
+  if (!file || !isPicture(file)) throw new Error('not a picture or video');
+  const moving = file.type.startsWith('video/') ? await readVideo(file) : await readAnimated(file);
+  if (moving && moving.frames.length > 1) {
+    return { frames: moving.frames, note: moving.cut ? ` Only its first ${MAX_SECONDS} seconds are used.` : '' };
+  }
+  const frames = moving ? moving.frames : await readStill(file);
+  const still = file.type === 'image/gif' && !('ImageDecoder' in window);
+  return { frames, note: still ? ' This browser only shows the first frame of a GIF: Chrome or Firefox play it, or use a video.' : '' };
+}
+
+async function useFile(file) {
+  const reading = ++state.reading;
+  els.stageHint.textContent = 'Reading it…';
+  els.stageHint.hidden = false;
+  let picture;
+  try {
+    picture = await readUserImage(file);
   } catch (err) {
-    els.stageHint.textContent = `That file couldn't be opened (${err.message}). Try a JPG, PNG or WebP.`;
-    els.stageHint.hidden = false;
+    if (reading !== state.reading) return;
+    els.stageHint.textContent = `That file couldn't be opened (${err.message}). Try a JPG, PNG, WebP, GIF or a short video.`;
     return;
   }
+  if (reading !== state.reading) return; // a newer file was picked meanwhile
+  state.source = picture.frames;
+  state.flip = false;
+  state.turns = 0;
   const base = (file.name || 'image').replace(/\.[^.]*$/, '').replace(/[^\w-]+/g, '-').slice(0, 40);
   state.name = `shikanoko-${base || 'image'}`;
   els.fileName.textContent = file.name || 'Pasted picture';
   els.framing.disabled = false;
   els.make.disabled = false;
   els.dropzone.classList.add('has-image');
-  els.stageHint.textContent = 'Drag the picture to move it. Scroll or use the zoom slider to resize it.';
-  els.stageHint.hidden = false;
+  els.stageHint.textContent = `Drag to move it, scroll or use the slider to zoom.${picture.note}`;
   fit('cover');
 }
 
 function fit(mode) {
-  const img = state.source;
-  if (!img) return;
-  const contain = Math.min(HOLE.w / img.width, HOLE.h / img.height);
-  state.zoom = mode === 'contain' ? Math.log2(contain / coverScale(img)) : 0;
+  const pics = state.source;
+  if (!pics) return;
+  const { w, h } = turned(pics[0]);
+  const contain = Math.min(HOLE.w / w, HOLE.h / h);
+  state.zoom = mode === 'contain' ? Math.log2(contain / coverScale(pics[0])) : 0;
   state.offX = 0;
   state.offY = 0;
   if (state.zoom < Number(els.zoom.min)) els.zoom.min = String(Math.floor(state.zoom * 10) / 10);
@@ -167,10 +301,12 @@ function setZoom(z) {
 // Saves the creation on the server. The GIF is already made, so a failure here
 // only means there is no number or gallery link to show.
 function saveCreation() {
+  // a moving picture is a tall strip of frames: WebP keeps it small enough to upload
+  const moving = hole.height > HOLE.h;
   hole.toBlob((blob) => {
     if (!blob) return;
     const form = new FormData();
-    form.append('image', blob, 'hole.png');
+    form.append('image', blob, blob.type === 'image/webp' ? 'hole.webp' : 'hole.png');
     form.append('settings', JSON.stringify(settings()));
     fetch('api/creations', { method: 'POST', body: form })
       .then((r) => (r.ok ? r.json() : null))
@@ -180,7 +316,7 @@ function saveCreation() {
         showSaved(res.public);
       })
       .catch(() => {});
-  }, 'image/png');
+  }, moving ? 'image/webp' : 'image/png', 0.85);
 }
 
 function showSaved(isPublic) {
@@ -188,9 +324,9 @@ function showSaved(isPublic) {
   els.savedText.replaceChildren();
   if (isPublic) {
     const link = Object.assign(document.createElement('a'), { href: `/g/${id}`, textContent: 'its own page' });
-    els.savedText.append(`It's in the gallery as number ${id}, with `, link, '.');
+    els.savedText.append(`It's in the gallery as #${id}, with `, link, '.');
   } else {
-    els.savedText.textContent = `Saved privately as number ${id}. Quote it if you ever want it deleted.`;
+    els.savedText.textContent = `Saved privately as #${id}. Quote it if you ever want it deleted.`;
   }
   els.savedActions.hidden = !isPublic;
   els.saved.hidden = false;
@@ -243,6 +379,19 @@ els.clear.addEventListener('change', () => {
   els.bg.disabled = els.clear.checked;
   changed();
 });
+els.flip.addEventListener('click', () => {
+  state.flip = !state.flip;
+  changed();
+});
+els.rotate.addEventListener('click', () => {
+  state.turns = (state.turns + 1) % 4;
+  fit('cover');
+});
+els.speed.addEventListener('input', () => {
+  els.speedOut.value = `${Number(els.speed.value)}×`;
+  changed();
+});
+els.boomerang.addEventListener('change', changed);
 els.pause.addEventListener('click', () => {
   const pausing = els.pause.textContent === 'Pause';
   state.player?.pause(pausing);
@@ -283,10 +432,10 @@ els.unpublish.addEventListener('click', async () => {
   }).catch(() => null);
   els.unpublish.disabled = false;
   if (r?.ok) {
-    els.savedText.textContent = `Removed from the gallery. It's still saved privately as number ${state.creation.id}.`;
+    els.savedText.textContent = `Removed from the gallery. It's still saved privately as #${state.creation.id}.`;
     els.savedActions.hidden = true;
   } else {
-    els.savedText.textContent = `That didn't work. Email the address in the terms with number ${state.creation.id} and it will be removed.`;
+    els.savedText.textContent = `That didn't work. Email the address in the terms with its link, ${location.origin}/g/${state.creation.id}, and it will be removed.`;
   }
 });
 els.share.addEventListener('click', () => {
@@ -342,20 +491,20 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   els.dropzone.classList.remove('drag-over');
-  const file = [...(e.dataTransfer?.files || [])].find((f) => f.type.startsWith('image/'));
+  const file = [...(e.dataTransfer?.files || [])].find(isPicture);
   if (file) useFile(file);
   else noPicture('dropped');
 });
 window.addEventListener('paste', (e) => {
   if (e.target.closest?.('input[type="text"], textarea')) return;
-  const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
+  const file = [...(e.clipboardData?.files || [])].find(isPicture);
   if (file) useFile(file);
   else noPicture('pasted');
 });
 
 // Pictures dragged out of another website arrive as a link, which this page can't open.
 function noPicture(how) {
-  els.stageHint.textContent = `What you ${how} wasn't a picture file. Save the picture to your device first, then use it here.`;
+  els.stageHint.textContent = `What you ${how} wasn't a picture or video file. Save it to your device first, then use it here.`;
   els.stageHint.hidden = false;
 }
 
