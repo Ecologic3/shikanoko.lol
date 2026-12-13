@@ -78,6 +78,9 @@ See the top of `compose.yaml` for the three containers and how they're isolated.
    20 requests per 10 seconds for 10 seconds.
 5. SSL/TLS, Edge Certificates: turn on Always Use HTTPS and HSTS.
 6. Security, Bots: turn on Bot Fight Mode.
+7. Caching, Configuration: set Browser Cache TTL to "Respect Existing Headers". The site
+   tells browsers to recheck its scripts on every visit; Cloudflare's default 4 hours would
+   leave returning visitors with old scripts after an update.
 
 **On the server:**
 
