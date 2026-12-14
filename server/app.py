@@ -255,8 +255,7 @@ def country():
     return "??"
 
 
-def referrer_host():
-    ref = request.headers.get("Referer", "")
+def referrer_host(ref):
     if not ref:
         return ""
     host = (urlsplit(ref).hostname or "").lower()
@@ -323,7 +322,7 @@ def purge_old_ips():
     conn.commit()
 
 
-def log_visit():
+def log_visit(referrer):
     if rate_limited("visit:" + (request.remote_addr or ""), VISITS_LOGGED_PER_HOUR):
         return
     try:
@@ -335,8 +334,8 @@ def log_visit():
         conn.execute(
             "INSERT INTO visits (ts, day, visitor, ip, country, referrer, browser, os, device, bot)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (int(time.time()), day, visitor_id(day), request.remote_addr or "", country(), referrer_host(),
-             browser, os_name, device, int(not ua or bool(BOT_RE.search(ua)))),
+            (int(time.time()), day, visitor_id(day), request.remote_addr or "", country(), referrer_host(referrer),
+             browser, os_name, device, 0),  # bots aren't stored at all; the column is from before
         )
         conn.commit()
     except sqlite3.Error as e:  # stats must never break the page
@@ -358,11 +357,20 @@ def headers(resp):
 
 @app.get("/")
 def index():
-    if request.headers.get("Purpose") != "prefetch" and request.headers.get("Sec-Purpose") is None:
-        log_visit()
     resp = send_from_directory(PUBLIC, "index.html")
     resp.headers["Cache-Control"] = "no-cache"
     return resp
+
+
+@app.post("/api/visit")
+def visit():
+    """Counts a visit to the main page. Sent by the page's own script, so scanners that only fetch
+    the HTML (most of them, pretending to be browsers) never count. Bots that run scripts and
+    say so in their user agent are dropped without a trace."""
+    ua = request.headers.get("User-Agent", "")
+    if same_origin() and ua and not BOT_RE.search(ua):
+        log_visit(str((request.get_json(silent=True) or {}).get("referrer", ""))[:500])
+    return Response(status=204)
 
 
 def legal_page(name):
@@ -873,13 +881,13 @@ def admin_stats():
     daily = {}
     for i in range(days):
         d = (now - timedelta(days=days - 1 - i)).strftime("%Y-%m-%d")
-        daily[d] = {"day": d, "views": 0, "visitors": 0, "creations": 0, "bots": 0}
+        daily[d] = {"day": d, "views": 0, "visitors": 0, "creations": 0}
     for r in conn.execute(
-        "SELECT day, SUM(bot = 0) AS views, COUNT(DISTINCT CASE WHEN bot = 0 THEN visitor END) AS visitors,"
-        " SUM(bot) AS bots FROM visits WHERE day >= ? GROUP BY day", (start,)
+        "SELECT day, COUNT(*) AS views, COUNT(DISTINCT visitor) AS visitors"
+        " FROM visits WHERE day >= ? AND bot = 0 GROUP BY day", (start,)
     ):
         if r["day"] in daily:  # anything outside the range (bad clock, odd rows) is skipped
-            daily[r["day"]].update(views=r["views"], visitors=r["visitors"], bots=r["bots"])
+            daily[r["day"]].update(views=r["views"], visitors=r["visitors"])
     for r in conn.execute("SELECT day, COUNT(*) AS n FROM creations WHERE day >= ? GROUP BY day", (start,)):
         if r["day"] in daily:
             daily[r["day"]]["creations"] = r["n"]
@@ -889,7 +897,6 @@ def admin_stats():
         "views": sum(r["views"] for r in rows),
         "visitors": sum(r["visitors"] for r in rows),
         "creations": sum(r["creations"] for r in rows),
-        "bots": sum(r["bots"] for r in rows),
         "all_time_views": conn.execute("SELECT COUNT(*) FROM visits WHERE bot = 0").fetchone()[0],
         "all_time_creations": conn.execute("SELECT COUNT(*) FROM creations").fetchone()[0],
     }

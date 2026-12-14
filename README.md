@@ -23,8 +23,10 @@ counts visits, keeps every creation and gives you a password protected dashboard
 ## What gets stored
 
 - **Visits** (only the main page): time, IP address, country, referring site (host only),
-  browser, OS, device type, bot or not. Unique visitors are counted per day with a hash
-  of IP + user agent and a daily salt.
+  browser, OS, device type. Unique visitors are counted per day with a hash
+  of IP + user agent and a daily salt. A visit is counted by the page's own script
+  (`POST /api/visit`), not when the server sends the page, so the many scanners that fetch
+  new sites while pretending to be browsers mostly don't count; bots that say so are dropped.
 - **Creations**: shown on `/gallery` unless the visitor unticks the box (ticked by default). The picture inside the deer exactly as it shows in the GIF (173 x 274,
   re-encoded as lossless WebP by the server; a moving picture is a strip of up to 56 such frames,
   one per 80 ms, stored as lossy WebP), the IP address and country it came from,

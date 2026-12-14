@@ -127,12 +127,12 @@ function columnChart(fig, rows, key, label, unit) {
 function dailyTable(rows) {
   const t = el('table');
   const head = el('tr');
-  for (const h of ['Day', 'Visitors', 'Page views', 'GIFs made', 'Bots']) head.append(el('th', {}, h));
+  for (const h of ['Day', 'Visitors', 'Page views', 'GIFs made']) head.append(el('th', {}, h));
   t.append(head);
   for (const r of [...rows].reverse()) {
     const tr = el('tr');
     tr.append(el('td', {}, r.day));
-    for (const k of ['visitors', 'views', 'creations', 'bots']) tr.append(el('td', {}, fmt.format(r[k])));
+    for (const k of ['visitors', 'views', 'creations']) tr.append(el('td', {}, fmt.format(r[k])));
     t.append(tr);
   }
   $('dailyTable').replaceChildren(t);
@@ -175,7 +175,8 @@ window.addEventListener('resize', () => {
 async function loadStats(days) {
   const s = await api(`api/stats?days=${days}`);
   lastStats = s;
-  const range = days === 1 ? 'today' : `last ${days} days`;
+  // the server never goes back further than the first day with data
+  const range = s.days === 1 ? 'today' : `last ${s.days} days`;
   const t = s.totals;
   const rate = t.visitors ? Math.round((t.creations / t.visitors) * 100) : 0;
   $('tiles').replaceChildren(
@@ -183,7 +184,6 @@ async function loadStats(days) {
     tile('Page views', t.views, `${fmt.format(t.all_time_views)} all time`),
     tile('GIFs made', t.creations, `${fmt.format(t.all_time_creations)} all time`),
     tile('GIFs per 100 visitors', rate, range),
-    tile('Bots filtered', t.bots, range),
   );
   drawCharts();
   dailyTable(s.daily);

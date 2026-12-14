@@ -510,6 +510,20 @@ function noPicture(how) {
 
 // ---------- start ----------
 
+// Counts this visit. Sent from here, not by the server when it sends the page, so scanners that
+// only fetch the HTML don't count. A prerendered page waits until someone actually looks at it.
+function countVisit() {
+  const send = () => fetch('api/visit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ referrer: document.referrer }),
+    keepalive: true,
+  }).catch(() => {});
+  if (document.prerendering) document.addEventListener('prerenderingchange', send, { once: true });
+  else send();
+}
+countVisit();
+
 drawHole();
 mp4Supported().then((ok) => { state.mp4 = ok; });
 loadFrames()
