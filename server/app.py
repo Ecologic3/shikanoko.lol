@@ -861,8 +861,14 @@ def top(conn, column, start, limit=8):
 def admin_stats():
     days = max(1, min(request.args.get("days", 30, type=int), 3650))
     now = datetime.now()
-    start = (now - timedelta(days=days - 1)).strftime("%Y-%m-%d")
     conn = db()
+    # never further back than the first day anything happened: days before the site existed are no data
+    first = conn.execute("SELECT MIN(day) FROM (SELECT MIN(day) AS day FROM visits"
+                         " UNION ALL SELECT MIN(day) FROM creations)").fetchone()[0]
+    if first:
+        since_first = (now.date() - datetime.strptime(first, "%Y-%m-%d").date()).days + 1
+        days = max(1, min(days, since_first))
+    start = (now - timedelta(days=days - 1)).strftime("%Y-%m-%d")
 
     daily = {}
     for i in range(days):
