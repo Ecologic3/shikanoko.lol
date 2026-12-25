@@ -15,6 +15,7 @@ function loadHole() {
 }
 
 Promise.all([loadFrames(), loadHole(), fetch(`/api/gallery/${id}`).then((r) => r.json())]).then(([frames, hole, c]) => {
+  if (c.frames) hole.picFrames = c.frames;
   const settings = { intro: !!c.intro, hold: c.hold, speed: c.speed, boomerang: !!c.boomerang };
   it = { id, frames, hole, settings };
   player($('canvas'), frames, () => hole, () => settings);

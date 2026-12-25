@@ -63,9 +63,12 @@ if not (OPERATOR_NAME and CONTACT_EMAIL):
 # The privacy policy promises this: IP addresses are wiped from all records after it.
 IP_RETENTION_DAYS = 365
 
-# Must match HOLE, MAX_PIC_FRAMES and MAX_HOLD in public/render.js. A moving picture is a strip
-# of HOLE-sized frames, one under the other; a strip of one frame is a still picture.
-HOLE_SIZE = (173, 274)
+# Must match HOLE, HOLE_GRID_COLS, MAX_PIC_FRAMES and MAX_HOLD in public/render.js.
+# A moving picture is a grid of HOLE-sized tiles (up to 4 columns); older creations are
+# 1-column strips at LEGACY_HOLE_SIZE and stay readable everywhere.
+HOLE_SIZE = (458, 703)
+LEGACY_HOLE_SIZE = (173, 274)
+HOLE_GRID_COLS = 4
 MAX_PIC_FRAMES = 56
 MAX_HOLD = 3000
 SPEEDS = (0.5, 0.75, 1, 1.25, 1.5, 1.75, 2)
@@ -198,6 +201,8 @@ with sqlite3.connect(DB_PATH) as conn:
         conn.execute("ALTER TABLE creations ADD COLUMN speed REAL NOT NULL DEFAULT 1")
     if "boomerang" not in cols:
         conn.execute("ALTER TABLE creations ADD COLUMN boomerang INTEGER NOT NULL DEFAULT 0")
+    if "frames" not in cols:
+        conn.execute("ALTER TABLE creations ADD COLUMN frames INTEGER NOT NULL DEFAULT 0")
     conn.execute("CREATE INDEX IF NOT EXISTS creations_public ON creations (public, id)")
     conn.execute("CREATE INDEX IF NOT EXISTS creations_top ON creations (public, likes, id)")
 
@@ -438,16 +443,27 @@ def save_creation():
         hold = int(settings.get("hold", 0))
         speed = float(settings.get("speed", 1))
         boomerang = settings.get("boomerang") is True
+        req_frames = int(settings.get("frames", 0))
     except (ValueError, TypeError, AttributeError):
         return jsonify(error="bad settings"), 400
-    if not upload or not 0 <= hold <= MAX_HOLD or speed not in SPEEDS:
+    if not upload or not 0 <= hold <= MAX_HOLD or speed not in SPEEDS or req_frames < 0:
         return jsonify(error="bad request"), 400
     try:
         # only the PNG and WebP readers ever see the upload, no other image parser in Pillow
         img = Image.open(upload.stream, formats=("PNG", "WEBP"))
         w, h = img.size
-        if (w != HOLE_SIZE[0] or h % HOLE_SIZE[1] or not 1 <= h // HOLE_SIZE[1] <= MAX_PIC_FRAMES
-                or getattr(img, "n_frames", 1) != 1):
+        if getattr(img, "n_frames", 1) != 1:
+            return jsonify(error="bad image"), 400
+        if w % HOLE_SIZE[0] == 0 and h % HOLE_SIZE[1] == 0 and 1 <= w // HOLE_SIZE[0] <= HOLE_GRID_COLS and h >= HOLE_SIZE[1]:
+            cols = w // HOLE_SIZE[0]
+            rows = h // HOLE_SIZE[1]
+            slots = cols * rows
+            frames = req_frames or slots
+            if not (1 <= frames <= MAX_PIC_FRAMES and cols == min(frames, HOLE_GRID_COLS) and slots - cols < frames <= slots):
+                return jsonify(error="bad image"), 400
+        elif w == LEGACY_HOLE_SIZE[0] and h % LEGACY_HOLE_SIZE[1] == 0 and 1 <= h // LEGACY_HOLE_SIZE[1] <= MAX_PIC_FRAMES:
+            frames = h // LEGACY_HOLE_SIZE[1]
+        else:
             return jsonify(error="bad image"), 400
         img = img.convert("RGBA")
         # keep the alpha only when something is see-through (a transparent background)
@@ -460,14 +476,14 @@ def save_creation():
     key = secrets.token_urlsafe(24)
     conn = db()
     cur = conn.execute(
-        "INSERT INTO creations (ts, day, visitor, ip, country, intro, hold, speed, boomerang, public, owner_key)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO creations (ts, day, visitor, ip, country, intro, hold, speed, boomerang, frames, public, owner_key)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (int(time.time()), day, visitor, request.remote_addr or "", country(), int(intro), hold, speed,
-         int(boomerang), int(public), hashlib.sha256(key.encode()).hexdigest()),
+         int(boomerang), frames, int(public), hashlib.sha256(key.encode()).hexdigest()),
     )
     # re-encoded by us, so nothing the visitor sent is stored as-is
     buf = io.BytesIO()
-    if img.height == HOLE_SIZE[1]:
+    if frames == 1:
         img.save(buf, "WEBP", lossless=True, method=4)
     else:  # a moving picture: lossless would be several MB
         img.save(buf, "WEBP", quality=88, method=4)
@@ -557,7 +573,7 @@ def gallery_page():
 def gallery_list():
     # only what the gallery needs: never IP, country or visitor codes
     limit = max(1, min(request.args.get("limit", 36, type=int), 100))
-    fields = ("SELECT id, ts, intro, hold, speed, boomerang, likes,"
+    fields = ("SELECT id, ts, intro, hold, speed, boomerang, frames, likes,"
               " EXISTS (SELECT 1 FROM likes WHERE creation_id = creations.id AND voter = :v) AS liked,"
               " EXISTS (SELECT 1 FROM reports WHERE creation_id = creations.id AND reporter = :v) AS reported"
               " FROM creations WHERE public = 1")
@@ -577,7 +593,7 @@ def gallery_list():
 @app.get("/api/gallery/<int:cid>")
 def gallery_one(cid):
     row = db().execute(
-        "SELECT id, ts, intro, hold, speed, boomerang, likes,"
+        "SELECT id, ts, intro, hold, speed, boomerang, frames, likes,"
         " EXISTS (SELECT 1 FROM likes WHERE creation_id = creations.id AND voter = :v) AS liked,"
         " EXISTS (SELECT 1 FROM reports WHERE creation_id = creations.id AND reporter = :v) AS reported"
         " FROM creations WHERE id = :id AND public = 1", {"v": voter_code(), "id": cid}).fetchone()
@@ -595,7 +611,7 @@ def gallery_random():
 
 
 def public_creation(cid):
-    row = db().execute("SELECT id, ts, intro, hold, speed, boomerang FROM creations WHERE id = ? AND public = 1",
+    row = db().execute("SELECT id, ts, intro, hold, speed, boomerang, frames FROM creations WHERE id = ? AND public = 1",
                        (cid,)).fetchone()
     if not row or not (CREATIONS / f"{cid}.webp").exists():
         abort(404)
@@ -607,10 +623,13 @@ def share_page(cid):
     row = public_creation(cid)
     base = request.url_root.rstrip("/")
     text = (PAGES / "creation.html").read_text(encoding="utf-8")
-    # Discord plays an animated GIF in its link preview; other apps get the small still picture
-    ext = "gif" if "Discordbot" in request.headers.get("User-Agent", "") else "jpg"
+    # Discord plays an animated GIF in its link preview; other apps get the crisp 720p still
+    discord = "Discordbot" in request.headers.get("User-Agent", "")
+    ext = "gif" if discord else "jpg"
+    img_w, img_h = PREVIEW_GIF_SIZE if discord else (1280, 720)
     for k, v in {"ID": str(row["id"]), "PAGE_URL": f"{base}/g/{row['id']}",
-                 "IMAGE_URL": f"{base}/g/{row['id']}.{ext}"}.items():
+                 "IMAGE_URL": f"{base}/g/{row['id']}.{ext}",
+                 "IMAGE_W": str(img_w), "IMAGE_H": str(img_h)}.items():
         text = text.replace("{{" + k + "}}", html.escape(v))
     return Response(text, mimetype="text/html", headers={"Cache-Control": "no-cache"})
 
@@ -620,7 +639,8 @@ def share_page(cid):
 # A copy of timeline() in public/render.js, for previews made here: (frame name, open, delay, pic).
 INTRO_COUNT, INTRO_DELAY, OPEN_COUNT, OPEN_DELAY = 24, 40, 16, 80
 PIC_TICK = OPEN_DELAY
-HOLE_AT = (163, 8)
+HOLE_AT = (413, 17)
+PREVIEW_GIF_SIZE = (640, 360)
 
 
 def timeline(intro, hold, speed, boomerang, pics):
@@ -664,10 +684,20 @@ def deer(name):
     return deer_cache[name]
 
 
-def picture_frames(cid):
+def picture_frames(cid, count=0):
     strip = Image.open(CREATIONS / f"{cid}.webp").convert("RGBA")
-    w, h = HOLE_SIZE
-    return [strip.crop((0, i * h, w, (i + 1) * h)) for i in range(max(1, strip.height // h))]
+    if strip.width == LEGACY_HOLE_SIZE[0] and strip.height % LEGACY_HOLE_SIZE[1] == 0:
+        lw, lh = LEGACY_HOLE_SIZE
+        n = max(1, strip.height // lh)
+        if count > 0:
+            n = min(n, count)
+        return [strip.crop((0, i * lh, lw, (i + 1) * lh)).resize(HOLE_SIZE, Image.LANCZOS) for i in range(n)]
+    tw, th = HOLE_SIZE
+    cols = max(1, strip.width // tw)
+    rows = max(1, strip.height // th)
+    n = min(count, cols * rows) if count > 0 else cols * rows
+    return [strip.crop(((i % cols) * tw, (i // cols) * th, ((i % cols) + 1) * tw, ((i // cols) + 1) * th))
+            for i in range(max(1, n))]
 
 
 def composite(name, opened, pic):
@@ -688,10 +718,10 @@ def write_preview(path, save):
 @app.get("/g/<int:cid>.jpg")
 def share_preview(cid):
     """The fully open frame as a still picture, for link previews in chat apps."""
-    public_creation(cid)
+    row = public_creation(cid)
     path = PREVIEWS / f"{cid}.jpg"
     if not path.exists():
-        pics = picture_frames(cid)
+        pics = picture_frames(cid, row["frames"])
         still = composite(f"open-{OPEN_COUNT - 1:02d}", True, pics[(OPEN_COUNT - 1) % len(pics)])
         write_preview(path, lambda tmp: still.save(tmp, "JPEG", quality=90))
     resp = send_file(path, mimetype="image/jpeg")
@@ -710,9 +740,10 @@ def share_preview_gif(cid):
             if not path.exists():
                 if rate_limited("preview:all", PREVIEW_GIFS_PER_HOUR):
                     abort(429)
-                pics = picture_frames(cid)
+                pics = picture_frames(cid, row["frames"])
                 items = timeline(bool(row["intro"]), row["hold"], row["speed"], bool(row["boomerang"]), len(pics))
-                frames = [composite(name, opened, pics[pic % len(pics)]) for name, opened, _, pic in items]
+                frames = [composite(name, opened, pics[pic % len(pics)]).resize(PREVIEW_GIF_SIZE, Image.LANCZOS)
+                          for name, opened, _, pic in items]
                 write_preview(path, lambda tmp: frames[0].save(
                     tmp, "GIF", save_all=True, append_images=frames[1:],
                     duration=[d for _, _, d, _ in items], loop=0))
@@ -825,7 +856,7 @@ def admin_set_public(cid):
     return jsonify(ok=True, public=public)
 
 
-ADMIN_FIELDS = ("SELECT id, ts, country, intro, hold, speed, boomerang, public, likes,"
+ADMIN_FIELDS = ("SELECT id, ts, country, intro, hold, speed, boomerang, frames, public, likes,"
                 " (SELECT COUNT(*) FROM reports WHERE creation_id = creations.id) AS reports,"
                 " (SELECT group_concat(reason) FROM reports WHERE creation_id = creations.id) AS reasons"
                 " FROM creations")

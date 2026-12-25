@@ -12,8 +12,8 @@
   <meta property="og:description" content="Make your own with any picture, GIF or video.">
   <meta property="og:url" content="{{PAGE_URL}}">
   <meta property="og:image" content="{{IMAGE_URL}}">
-  <meta property="og:image:width" content="498">
-  <meta property="og:image:height" content="282">
+  <meta property="og:image:width" content="{{IMAGE_W}}">
+  <meta property="og:image:height" content="{{IMAGE_H}}">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="theme-color" content="#e6eed3">
   <link rel="icon" type="image/png" href="/favicon.png">
@@ -31,7 +31,7 @@
   </header>
 
   <main class="creation-page">
-    <div class="screen"><canvas id="canvas" width="498" height="282" aria-label="GIF #{{ID}}, playing"></canvas></div>
+    <div class="screen"><canvas id="canvas" width="1280" height="720" aria-label="GIF #{{ID}}, playing"></canvas></div>
     <div class="creation-actions">
       <span id="like"></span>
       <button type="button" class="solid" id="download">Download GIF</button>

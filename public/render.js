@@ -3,30 +3,56 @@
 import { GIFEncoder, quantize, applyPalette } from './vendor/gifenc.esm.js';
 import { Muxer, ArrayBufferTarget } from './vendor/mp4-muxer.mjs';
 
-// Frame size of the deer animation.
-export const W = 498;
-export const H = 282;
+// Frame size of the deer animation (preview and MP4).
+export const W = 1280;
+export const H = 720;
+
+// Output size for GIF downloads: sharp while staying friendly to Discord's 10 MB cap.
+export const GIF_W = 960;
+export const GIF_H = 540;
 
 // Exact bounding box of every transparent pixel across the 16 opening frames.
 // Whatever is drawn here shows through the hole, nothing outside it ever does.
-export const HOLE = { x: 163, y: 8, w: 173, h: 274 };
+export const HOLE = { x: 413, y: 17, w: 458, h: 703 };
+// Previous 498x282 hole size, still supported for existing gallery creations.
+const LEGACY_HOLE = { w: 173, h: 274 };
+// Moving pictures are laid out as a grid so 56 frames stay under WebP/canvas size limits.
+export const HOLE_GRID_COLS = 4;
 
-// The source GIF runs at 40 ms per frame. The 16 opening frames were cut from
-// every second source frame, so each of them lasts 80 ms.
+// The source animation runs at 40 ms per intro frame and 80 ms per opening cel.
 const INTRO_COUNT = 24;
 const INTRO_DELAY = 40;
 const OPEN_COUNT = 16;
 const OPEN_DELAY = 80;
 
-// A moving picture is kept as a strip of HOLE-sized frames, one under the other, one frame
-// per 80 ms of the animation. A strip of one frame is a still picture. server/app.py keeps
-// its own copy of these numbers and of timeline() below.
+// A moving picture is kept as a grid of HOLE-sized tiles (or a 1-column strip for older
+// creations), one frame per 80 ms of the animation. A single tile is a still picture.
+// server/app.py keeps its own copy of these numbers and of timeline() below.
 export const PIC_TICK = OPEN_DELAY;
 export const MAX_PIC_FRAMES = 56;
 export const MAX_HOLD = 3000;
 
-// How many picture frames a hole image (a strip) holds.
-export const picCount = (hole) => Math.max(1, Math.round(hole.height / HOLE.h));
+function holeLayout(hole) {
+  if (hole.width === LEGACY_HOLE.w && hole.height % LEGACY_HOLE.h === 0) {
+    const rows = Math.max(1, Math.round(hole.height / LEGACY_HOLE.h));
+    const count = hole.picFrames > 0 ? Math.min(hole.picFrames, rows) : rows;
+    return { sw: LEGACY_HOLE.w, sh: LEGACY_HOLE.h, cols: 1, count };
+  }
+  if (hole.width % HOLE.w === 0 && hole.height % HOLE.h === 0) {
+    const cols = Math.max(1, Math.round(hole.width / HOLE.w));
+    const rows = Math.max(1, Math.round(hole.height / HOLE.h));
+    const slots = cols * rows;
+    const count = hole.picFrames > 0 ? Math.min(hole.picFrames, slots) : slots;
+    return { sw: HOLE.w, sh: HOLE.h, cols, count };
+  }
+  const sh = Math.max(1, Math.round((hole.width * HOLE.h) / HOLE.w));
+  const rows = Math.max(1, Math.round(hole.height / sh));
+  const count = hole.picFrames > 0 ? Math.min(hole.picFrames, rows) : rows;
+  return { sw: hole.width, sh, cols: 1, count };
+}
+
+// How many picture frames a hole image holds.
+export const picCount = (hole) => holeLayout(hole).count;
 
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -43,7 +69,7 @@ let framesPromise = null;
 
 export function loadFrames() {
   if (!framesPromise) {
-    const url = (name) => new URL(`frames/${name}.webp`, import.meta.url).href;
+    const url = (name) => new URL(`frames/${name}.webp?v=2`, import.meta.url).href;
     const intro = [];
     const open = [];
     for (let i = 0; i < INTRO_COUNT; i++) intro.push(loadImage(url(`intro-${pad(i)}`)));
@@ -86,8 +112,13 @@ export function timeline(frames, { intro, hold, speed = 1, boomerang = false }, 
 export function drawFrame(g, item, holeImage) {
   if (item.open) {
     g.clearRect(0, 0, W, H);
-    const sy = (item.pic % picCount(holeImage)) * HOLE.h;
-    g.drawImage(holeImage, 0, sy, HOLE.w, HOLE.h, HOLE.x, HOLE.y, HOLE.w, HOLE.h);
+    const { sw, sh, cols, count } = holeLayout(holeImage);
+    const idx = item.pic % count;
+    const sx = (idx % cols) * sw;
+    const sy = Math.floor(idx / cols) * sh;
+    g.imageSmoothingEnabled = true;
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(holeImage, sx, sy, sw, sh, HOLE.x, HOLE.y, HOLE.w, HOLE.h);
   }
   g.drawImage(item.frame, 0, 0, W, H);
 }
@@ -100,35 +131,49 @@ const nextPaint = () => new Promise((r) => requestAnimationFrame(() => setTimeou
 // GIF pixels are either fully see-through or not at all: below this alpha they become see-through.
 const CLEAR_BELOW = 128;
 
-// True when some of the hole image is see-through (a transparent background or picture).
+// True when any active tile of the hole image is see-through (a transparent background or picture).
 function hasClearPixels(holeImage) {
+  const { sw, sh, cols, count } = holeLayout(holeImage);
   const c = document.createElement('canvas');
-  c.width = HOLE.w;
-  c.height = HOLE.h * picCount(holeImage);
+  c.width = sw;
+  c.height = sh;
   const g = c.getContext('2d', { willReadFrequently: true });
-  g.drawImage(holeImage, 0, 0, c.width, c.height);
-  const { data } = g.getImageData(0, 0, c.width, c.height);
-  for (let p = 3; p < data.length; p += 4) if (data[p] < CLEAR_BELOW) return true;
+  for (let i = 0; i < count; i++) {
+    const sx = (i % cols) * sw;
+    const sy = Math.floor(i / cols) * sh;
+    g.clearRect(0, 0, sw, sh);
+    g.drawImage(holeImage, sx, sy, sw, sh, 0, 0, sw, sh);
+    const { data } = g.getImageData(0, 0, sw, sh);
+    for (let p = 3; p < data.length; p += 4) if (data[p] < CLEAR_BELOW) return true;
+  }
   return false;
 }
 
-// Encodes the whole loop to a GIF Blob. onProgress gets 0..1.
+// Encodes the whole loop to a GIF Blob at GIF_W x GIF_H. onProgress gets 0..1.
 export async function encodeGif(frames, holeImage, settings, onProgress = () => {}) {
   const list = timeline(frames, settings, picCount(holeImage));
   const c = document.createElement('canvas');
   c.width = W;
   c.height = H;
-  const g = c.getContext('2d', { willReadFrequently: true });
+  const g = c.getContext('2d');
+  const out = document.createElement('canvas');
+  out.width = GIF_W;
+  out.height = GIF_H;
+  const og = out.getContext('2d', { willReadFrequently: true });
+  og.imageSmoothingEnabled = true;
+  og.imageSmoothingQuality = 'high';
   const gif = GIFEncoder();
   // With see-through pixels every frame is cleared before the next one is drawn,
   // otherwise the previous frame would show through the hole.
   const clear = hasClearPixels(holeImage);
   for (let i = 0; i < list.length; i++) {
     drawFrame(g, list[i], holeImage);
-    const { data } = g.getImageData(0, 0, W, H);
+    og.clearRect(0, 0, GIF_W, GIF_H);
+    og.drawImage(c, 0, 0, GIF_W, GIF_H);
+    const { data } = og.getImageData(0, 0, GIF_W, GIF_H);
     if (!clear) {
       const palette = quantize(data, 256);
-      gif.writeFrame(applyPalette(data, palette), W, H, { palette, delay: list[i].delay });
+      gif.writeFrame(applyPalette(data, palette), GIF_W, GIF_H, { palette, delay: list[i].delay });
     } else {
       // 255 colours for the picture, the last palette slot for "see-through"
       const palette = quantize(data, 255);
@@ -138,7 +183,7 @@ export async function encodeGif(frames, holeImage, settings, onProgress = () => 
       for (let px = 0; px < index.length; px++) {
         if (data[px * 4 + 3] < CLEAR_BELOW) index[px] = transparentIndex;
       }
-      gif.writeFrame(index, W, H, { palette, delay: list[i].delay, transparent: true, transparentIndex, dispose: 2 });
+      gif.writeFrame(index, GIF_W, GIF_H, { palette, delay: list[i].delay, transparent: true, transparentIndex, dispose: 2 });
     }
     onProgress((i + 1) / list.length);
     if (i % 4 === 3) await nextPaint();
@@ -147,12 +192,13 @@ export async function encodeGif(frames, holeImage, settings, onProgress = () => 
   return new Blob([gif.bytesView()], { type: 'image/gif' });
 }
 
-// H.264 baseline, 498 x 282 (both even, as the format needs), plays everywhere. Firefox has no
+// H.264 720p (Level 3.1, High then Baseline), plays everywhere. Firefox has no
 // H.264 encoder of its own: without Cisco's OpenH264 plugin it claims support and then fails.
 // VP9 is royalty-free, so Firefox always has it; it is used only where H.264 really fails.
 const MP4_CODECS = [
-  { mux: 'avc', config: { codec: 'avc1.42001f', width: W, height: H, bitrate: 2_500_000, framerate: 25 } },
-  { mux: 'vp9', config: { codec: 'vp09.00.31.08', width: W, height: H, bitrate: 2_500_000, framerate: 25 } },
+  { mux: 'avc', config: { codec: 'avc1.64001f', width: W, height: H, bitrate: 5_000_000, framerate: 25 } },
+  { mux: 'avc', config: { codec: 'avc1.42001f', width: W, height: H, bitrate: 5_000_000, framerate: 25 } },
+  { mux: 'vp9', config: { codec: 'vp09.00.31.08', width: W, height: H, bitrate: 5_000_000, framerate: 25 } },
 ];
 
 // A strong colour to test with: a wrong colour matrix shifts it visibly.

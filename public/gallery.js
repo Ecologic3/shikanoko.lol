@@ -37,11 +37,16 @@ function addCard(c) {
 
   const hole = loadHole(c.id);
   hole.then((img) => {
+    if (c.frames) img.picFrames = c.frames;
     // the thumbnail is the fully open last frame
     const list = timeline(frames, { intro: false, hold: 0 });
     drawFrame(canvas.getContext('2d'), list[list.length - 1], img);
   }).catch(() => card.remove());
-  btn.addEventListener('click', async () => open(c, await hole));
+  btn.addEventListener('click', async () => {
+    const img = await hole;
+    if (c.frames) img.picFrames = c.frames;
+    open(c, img);
+  });
 }
 
 async function loadMore() {
@@ -92,7 +97,9 @@ $('random').addEventListener('click', async () => {
   const r = await fetch('/api/gallery/random').catch(() => null);
   if (!r?.ok) return;
   const c = await r.json();
-  open(c, await loadHole(c.id));
+  const img = await loadHole(c.id);
+  if (c.frames) img.picFrames = c.frames;
+  open(c, img);
 });
 
 loadFrames().then((f) => {

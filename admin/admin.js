@@ -253,6 +253,7 @@ async function addShot(c, into = $('gallery')) {
   btn.addEventListener('click', () => openViewer(c, btn));
   into.append(btn);
   const hole = await loadHole(c.id);
+  if (c.frames) hole.picFrames = c.frames;
   const list = timeline(frames, { intro: false, hold: 0 });
   drawFrame(canvas.getContext('2d'), list[list.length - 1], hole);
 }
@@ -286,6 +287,7 @@ const viewerText = (c) => `Creation ${c.id}, made ${when(c.ts)} from ${countryNa
 
 async function openViewer(c, card) {
   const hole = await loadHole(c.id);
+  if (c.frames) hole.picFrames = c.frames;
   current?.player.stop();
   const settings = { intro: !!c.intro, hold: c.hold, speed: c.speed, boomerang: !!c.boomerang };
   current = { c, card, hole, settings, player: player($('viewerCanvas'), frames, () => hole, () => settings) };

@@ -1,10 +1,10 @@
-import { HOLE, PIC_TICK, MAX_PIC_FRAMES, loadFrames, encodeGif, encodeMp4, mp4Supported, player } from './render.js';
+import { GIF_W, GIF_H, HOLE, HOLE_GRID_COLS, PIC_TICK, MAX_PIC_FRAMES, loadFrames, encodeGif, encodeMp4, mp4Supported, player } from './render.js';
 import { copyLink } from './social.js';
 
-// Uploaded images are scaled down to this before use, plenty for the hole.
-const MAX_SOURCE_SIDE = 1200;
+// Uploaded images are scaled down to this before use, plenty for the 720p hole.
+const MAX_SOURCE_SIDE = 1600;
 // Moving pictures keep one frame per PIC_TICK, so they are kept smaller.
-const MAX_MOVING_SIDE = 480;
+const MAX_MOVING_SIDE = 720;
 const MAX_SECONDS = ((MAX_PIC_FRAMES * PIC_TICK) / 1000).toFixed(1);
 
 const $ = (id) => document.getElementById(id);
@@ -75,6 +75,8 @@ function drawPlaceholder() {
   holeCtx.fillStyle = '#b8783f';
   holeCtx.fillRect(0, 0, HOLE.w, HOLE.h);
   holeCtx.fillStyle = '#fbf3e4';
+  const sx = HOLE.w / 173;
+  const sy = HOLE.h / 274;
   const spots = [
     [30, 40, 9], [78, 26, 7], [126, 44, 10], [52, 88, 8], [104, 98, 11], [150, 92, 7],
     [24, 140, 10], [74, 150, 7], [128, 150, 9], [46, 200, 8], [98, 208, 10], [148, 200, 8],
@@ -82,7 +84,7 @@ function drawPlaceholder() {
   ];
   for (const [x, y, r] of spots) {
     holeCtx.beginPath();
-    holeCtx.ellipse(x, y, r, r * 0.8, 0.4, 0, Math.PI * 2);
+    holeCtx.ellipse(x * sx, y * sy, r * sx, r * sy * 0.8, 0.4, 0, Math.PI * 2);
     holeCtx.fill();
   }
 }
@@ -100,26 +102,41 @@ function coverScale(img) {
 function drawHole() {
   const pics = state.source;
   if (!pics) {
+    if (hole.width !== HOLE.w) hole.width = HOLE.w;
     if (hole.height !== HOLE.h) hole.height = HOLE.h;
+    hole.picFrames = 1;
     drawPlaceholder();
     return;
   }
-  // one HOLE-sized slot per picture frame, one under the other
-  if (hole.height !== HOLE.h * pics.length) hole.height = HOLE.h * pics.length;
+  // lay moving frames out in a grid so 56 HD tiles stay well below WebP/canvas size limits
+  const cols = Math.min(pics.length, HOLE_GRID_COLS);
+  const rows = Math.ceil(pics.length / cols);
+  const targetW = HOLE.w * cols;
+  const targetH = HOLE.h * rows;
+  if (hole.width !== targetW) hole.width = targetW;
+  if (hole.height !== targetH) hole.height = targetH;
+  hole.picFrames = pics.length;
+  if (els.clear.checked) {
+    holeCtx.clearRect(0, 0, targetW, targetH);
+  } else {
+    holeCtx.fillStyle = els.bg.value;
+    holeCtx.fillRect(0, 0, targetW, targetH);
+  }
   const s = coverScale(pics[0]) * 2 ** state.zoom;
   pics.forEach((img, i) => {
-    const top = i * HOLE.h;
+    const left = (i % cols) * HOLE.w;
+    const top = Math.floor(i / cols) * HOLE.h;
     holeCtx.save();
     holeCtx.beginPath();
-    holeCtx.rect(0, top, HOLE.w, HOLE.h);
+    holeCtx.rect(left, top, HOLE.w, HOLE.h);
     holeCtx.clip();
     if (els.clear.checked) {
-      holeCtx.clearRect(0, top, HOLE.w, HOLE.h);
+      holeCtx.clearRect(left, top, HOLE.w, HOLE.h);
     } else {
       holeCtx.fillStyle = els.bg.value;
-      holeCtx.fillRect(0, top, HOLE.w, HOLE.h);
+      holeCtx.fillRect(left, top, HOLE.w, HOLE.h);
     }
-    holeCtx.translate(HOLE.w / 2 + state.offX, top + HOLE.h / 2 + state.offY);
+    holeCtx.translate(left + HOLE.w / 2 + state.offX, top + HOLE.h / 2 + state.offY);
     holeCtx.scale(state.flip ? -1 : 1, 1); // before the turn, so it always mirrors left to right
     holeCtx.rotate((state.turns * Math.PI) / 2);
     holeCtx.imageSmoothingEnabled = true;
@@ -301,13 +318,14 @@ function setZoom(z) {
 // Saves the creation on the server. The GIF is already made, so a failure here
 // only means there is no number or gallery link to show.
 function saveCreation() {
-  // a moving picture is a tall strip of frames: WebP keeps it small enough to upload
-  const moving = hole.height > HOLE.h;
+  // a moving picture is a grid of frames: WebP keeps it small enough to upload
+  const frames = hole.picFrames || 1;
+  const moving = frames > 1;
   hole.toBlob((blob) => {
     if (!blob) return;
     const form = new FormData();
     form.append('image', blob, blob.type === 'image/webp' ? 'hole.webp' : 'hole.png');
-    form.append('settings', JSON.stringify(settings()));
+    form.append('settings', JSON.stringify({ ...settings(), frames }));
     fetch('api/creations', { method: 'POST', body: form })
       .then((r) => (r.ok ? r.json() : null))
       .then((res) => {
@@ -350,7 +368,7 @@ async function makeGif() {
   els.resultImg.src = state.resultUrl;
   els.download.href = state.resultUrl;
   els.download.download = state.resultFile.name;
-  els.resultSize.textContent = `498 × 282 pixels, ${(blob.size / 1024 / 1024).toFixed(1)} MB`;
+  els.resultSize.textContent = `${GIF_W} × ${GIF_H} pixels, ${(blob.size / 1024 / 1024).toFixed(1)} MB`;
   els.share.hidden = !(navigator.canShare && navigator.canShare({ files: [state.resultFile] }));
   els.saved.hidden = true;
   els.downloadMp4.hidden = !state.mp4;
